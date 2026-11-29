@@ -1,0 +1,158 @@
+// Höflicher HTTP-Abruf für die Recherche-Engine.
+// - respektiert robots.txt
+// - max. 1 Anfrage pro Sekunde und Domain, begrenzte Parallelität
+// - Zeitlimit, Größenlimit, sichere Weiterleitungen (SSRF-Schutz)
+// - umgeht KEINE Sperren oder CAPTCHAs
+
+import { checkPublicUrl } from '../shared/urlsafety';
+import { isAllowedByRobots, parseRobots, type RobotsRules } from './robots';
+
+export const USER_AGENT = 'Mozilla/5.0 (compatible; PreisTrackerBot/1.0; private Preisbeobachtung)';
+const ROBOTS_AGENT = 'PreisTrackerBot';
+
+export type FetchOutcome =
+  | { ok: true; status: number; url: string; body: string; contentType: string }
+  | { ok: false; kind: 'robots' | 'blocked' | 'not_found' | 'unreachable' | 'invalid_url' | 'too_large' | 'error'; status?: number; detail: string; url: string };
+
+const robotsCache = new Map<string, Promise<RobotsRules | null>>();
+const lastHit = new Map<string, number>();
+let active = 0;
+const queue: (() => void)[] = [];
+const MAX_PARALLEL = 4;
+const PER_HOST_DELAY_MS = 1100;
+const MAX_BYTES = 3_000_000;
+
+async function acquire(): Promise<void> {
+  if (active < MAX_PARALLEL) { active++; return; }
+  await new Promise<void>((r) => queue.push(r));
+  active++;
+}
+function release(): void { active--; const n = queue.shift(); if (n) n(); }
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function politeWait(host: string): Promise<void> {
+  const last = lastHit.get(host) ?? 0;
+  const wait = last + PER_HOST_DELAY_MS - Date.now();
+  lastHit.set(host, Math.max(Date.now(), last + PER_HOST_DELAY_MS));
+  if (wait > 0) await sleep(wait);
+}
+
+async function rawFetch(url: string, timeoutMs: number, accept: string): Promise<Response> {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      redirect: 'manual',
+      signal: ctrl.signal,
+      headers: { 'User-Agent': USER_AGENT, Accept: accept, 'Accept-Language': 'de-DE,de;q=0.9,en;q=0.7' },
+    });
+  } finally { clearTimeout(t); }
+}
+
+async function readLimited(res: Response): Promise<string | null> {
+  const reader = res.body?.getReader();
+  if (!reader) return '';
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > MAX_BYTES) { await reader.cancel(); return null; }
+    chunks.push(value);
+  }
+  const buf = new Uint8Array(size);
+  let o = 0;
+  for (const c of chunks) { buf.set(c, o); o += c.byteLength; }
+  const ct = res.headers.get('content-type') ?? '';
+  const cs = /charset=([\w-]+)/i.exec(ct)?.[1] ?? 'utf-8';
+  try { return new TextDecoder(cs).decode(buf); } catch { return new TextDecoder('utf-8').decode(buf); }
+}
+
+async function getRobots(origin: string): Promise<RobotsRules | null> {
+  let p = robotsCache.get(origin);
+  if (!p) {
+    p = (async () => {
+      try {
+        const res = await rawFetch(`${origin}/robots.txt`, 8000, 'text/plain');
+        if (res.status >= 400 && res.status < 500) return null; // kein robots.txt => erlaubt
+        if (!res.ok) return parseRobots('User-agent: *\nDisallow: /'); // Serverfehler => vorsichtshalber nicht abrufen
+        const txt = (await readLimited(res)) ?? '';
+        return parseRobots(txt);
+      } catch { return null; }
+    })();
+    robotsCache.set(origin, p);
+  }
+  return p;
+}
+
+const BLOCK_MARKERS = /captcha|cf-chl|challenge-platform|access denied|zugriff verweigert|are you a robot|bot detection|px-captcha|datadome|perimeterx|akamai.*reference|request unsuccessful|incapsula/i;
+
+export interface FetchOptions { timeoutMs?: number; accept?: string; retries?: number; skipRobots?: boolean }
+
+export async function politeFetch(inputUrl: string, opts: FetchOptions = {}): Promise<FetchOutcome> {
+  const timeoutMs = opts.timeoutMs ?? 20000;
+  const accept = opts.accept ?? 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5';
+  const retries = opts.retries ?? 2;
+  let url = inputUrl;
+  for (let hop = 0; hop < 6; hop++) {
+    const chk = checkPublicUrl(url);
+    if (!chk.ok) return { ok: false, kind: 'invalid_url', detail: chk.reason, url };
+    const u = chk.url;
+    if (!opts.skipRobots) {
+      const rules = await getRobots(u.origin);
+      if (rules && !isAllowedByRobots(rules, ROBOTS_AGENT, u.pathname + u.search)) {
+        return { ok: false, kind: 'robots', detail: 'Abruf laut robots.txt nicht erlaubt', url };
+      }
+    }
+    let res: Response | null = null;
+    let lastErr = '';
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      await acquire();
+      try {
+        await politeWait(u.host);
+        res = await rawFetch(u.toString(), timeoutMs, accept);
+      } catch (e) {
+        lastErr = e instanceof Error ? e.message : String(e);
+        res = null;
+      } finally { release(); }
+      if (res && res.status < 500 && res.status !== 429) break;
+      if (attempt < retries) await sleep(1500 * 2 ** attempt + Math.random() * 500);
+    }
+    if (!res) return { ok: false, kind: 'unreachable', detail: `Nicht erreichbar (${lastErr || 'Zeitüberschreitung'})`, url };
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location');
+      if (!loc) return { ok: false, kind: 'error', status: res.status, detail: 'Weiterleitung ohne Ziel', url };
+      url = new URL(loc, u).toString();
+      continue;
+    }
+    if (res.status === 404 || res.status === 410) return { ok: false, kind: 'not_found', status: res.status, detail: `Seite nicht gefunden (HTTP ${res.status})`, url };
+    if (res.status === 401 || res.status === 403 || res.status === 429 || res.status === 451) {
+      return { ok: false, kind: 'blocked', status: res.status, detail: `Zugriff vom Händler abgelehnt (HTTP ${res.status})`, url };
+    }
+    if (res.status >= 500) return { ok: false, kind: 'unreachable', status: res.status, detail: `Serverfehler beim Händler (HTTP ${res.status})`, url };
+    const body = await readLimited(res);
+    if (body === null) return { ok: false, kind: 'too_large', detail: 'Seite zu groß', url };
+    if (body.length < 20000 && BLOCK_MARKERS.test(body) && !/application\/ld\+json/i.test(body)) {
+      return { ok: false, kind: 'blocked', status: res.status, detail: 'Bot-Schutz/CAPTCHA erkannt – wird nicht umgangen', url };
+    }
+    return { ok: true, status: res.status, url: u.toString(), body, contentType: res.headers.get('content-type') ?? '' };
+  }
+  return { ok: false, kind: 'error', detail: 'Zu viele Weiterleitungen', url };
+}
+
+export async function fetchJson<T>(url: string, init: RequestInit & { timeoutMs?: number } = {}): Promise<T> {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), init.timeoutMs ?? 25000);
+  try {
+    const res = await fetch(url, { ...init, signal: ctrl.signal });
+    const text = await res.text();
+    if (!res.ok) {
+      const err = new Error(`HTTP ${res.status}: ${text.slice(0, 300)}`) as Error & { status?: number };
+      err.status = res.status;
+      throw err;
+    }
+    return JSON.parse(text) as T;
+  } finally { clearTimeout(t); }
+}

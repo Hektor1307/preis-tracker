@@ -1,0 +1,56 @@
+// Authentifizierung für einen einzelnen Benutzer: Passwort (als Cloudflare-Secret) + signiertes Sitzungs-Cookie.
+import type { Env } from './env';
+import { b64urlDecode, b64urlEncode, enc, nowIso, sha256, timingSafeEqual } from './util';
+
+const COOKIE = '__Host-pt_session';
+const SESSION_DAYS = 90;
+
+async function hmacKey(secret: string): Promise<CryptoKey> {
+  return crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
+}
+
+export async function createSessionCookie(env: Env): Promise<string> {
+  const payload = b64urlEncode(enc.encode(JSON.stringify({ exp: Date.now() + SESSION_DAYS * 86400000, v: 1 })));
+  const sig = b64urlEncode(await crypto.subtle.sign('HMAC', await hmacKey(env.SESSION_SECRET), enc.encode(payload)));
+  return `${COOKIE}=${payload}.${sig}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_DAYS * 86400}`;
+}
+
+export function clearSessionCookie(): string {
+  return `${COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
+}
+
+export async function isAuthenticated(req: Request, env: Env): Promise<boolean> {
+  if (!env.SESSION_SECRET) return false;
+  const cookie = req.headers.get('cookie') ?? '';
+  const m = new RegExp(`${COOKIE}=([A-Za-z0-9_-]+)\\.([A-Za-z0-9_-]+)`).exec(cookie);
+  if (!m) return false;
+  const ok = await crypto.subtle.verify('HMAC', await hmacKey(env.SESSION_SECRET), b64urlDecode(m[2]), enc.encode(m[1]));
+  if (!ok) return false;
+  try {
+    const data = JSON.parse(new TextDecoder().decode(b64urlDecode(m[1]))) as { exp: number };
+    return typeof data.exp === 'number' && data.exp > Date.now();
+  } catch { return false; }
+}
+
+export async function checkPassword(env: Env, password: string): Promise<boolean> {
+  if (!env.APP_PASSWORD || env.APP_PASSWORD.length < 8) return false;
+  return timingSafeEqual(await sha256(password), await sha256(env.APP_PASSWORD));
+}
+
+export async function checkEngineToken(req: Request, env: Env): Promise<boolean> {
+  const h = req.headers.get('authorization') ?? '';
+  const t = h.startsWith('Bearer ') ? h.slice(7) : '';
+  if (!env.ENGINE_TOKEN || env.ENGINE_TOKEN.length < 24 || !t) return false;
+  return timingSafeEqual(await sha256(t), await sha256(env.ENGINE_TOKEN));
+}
+
+/** Einfache Begrenzung von Fehlversuchen: max. 10 in 15 Minuten pro IP. */
+export async function loginRateLimited(env: Env, ip: string): Promise<boolean> {
+  const since = new Date(Date.now() - 15 * 60000).toISOString();
+  const r = await env.DB.prepare('SELECT COUNT(*) AS n FROM login_attempts WHERE ip = ? AND at > ?').bind(ip, since).first<{ n: number }>();
+  return (r?.n ?? 0) >= 10;
+}
+
+export async function recordFailedLogin(env: Env, ip: string): Promise<void> {
+  await env.DB.prepare('INSERT INTO login_attempts (ip, at) VALUES (?, ?)').bind(ip, nowIso()).run();
+}

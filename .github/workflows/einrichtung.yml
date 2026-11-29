@@ -1,0 +1,123 @@
+# Einrichtung und Deployment: baut die App, legt die Datenbank an, spielt das
+# Datenbankschema ein, veröffentlicht die App bei Cloudflare und hinterlegt die Geheimnisse.
+# Kann beliebig oft ausgeführt werden – vorhandene Daten und Push-Schlüssel bleiben erhalten.
+name: Einrichtung und Deployment
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'tests/fixtures/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deployment
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Typprüfung
+        run: npm run typecheck
+      - name: Funktionstests
+        run: npm test
+      - name: App bauen
+        run: npm run build
+
+      - name: Voraussetzungen prüfen
+        id: pre
+        env:
+          EVENT: ${{ github.event_name }}
+          APP_PASSWORD: ${{ secrets.APP_PASSWORD }}
+          DISPATCH_TOKEN: ${{ secrets.DISPATCH_TOKEN }}
+        run: |
+          missing=""
+          [ -n "$CLOUDFLARE_API_TOKEN" ] || missing="$missing CLOUDFLARE_API_TOKEN"
+          [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || missing="$missing CLOUDFLARE_ACCOUNT_ID"
+          [ -n "$APP_PASSWORD" ] || missing="$missing APP_PASSWORD"
+          [ -n "$DISPATCH_TOKEN" ] || missing="$missing DISPATCH_TOKEN"
+          if [ -n "$missing" ]; then
+            if [ "$EVENT" = "push" ]; then
+              echo "::notice::Deployment übersprungen – noch nicht eingerichtet (fehlende Secrets:$missing). Siehe DEPLOYMENT.md."
+              echo "ready=false" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+            echo "::error::Folgende GitHub-Secrets fehlen noch:$missing – siehe DEPLOYMENT.md"
+            exit 1
+          fi
+          if [ ${#APP_PASSWORD} -lt 12 ]; then echo "::error::APP_PASSWORD muss mindestens 12 Zeichen lang sein."; exit 1; fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - name: Adresse der App ermitteln
+        if: steps.pre.outputs.ready == 'true'
+        id: url
+        run: |
+          sub=$(curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/subdomain" | jq -r '.result.subdomain // empty')
+          if [ -z "$sub" ]; then
+            echo "::error::Für Ihr Cloudflare-Konto ist noch keine workers.dev-Subdomain eingerichtet. Bitte einmal im Cloudflare-Dashboard unter „Workers & Pages“ öffnen (siehe DEPLOYMENT.md, Schritt 1)."
+            exit 1
+          fi
+          echo "app_url=https://preis-tracker.$sub.workers.dev" >> "$GITHUB_OUTPUT"
+
+      - name: Datenbank anlegen oder finden
+        if: steps.pre.outputs.ready == 'true'
+        run: |
+          id=$(npx wrangler d1 list --json | jq -r '.[] | select(.name=="preis-tracker") | .uuid')
+          if [ -z "$id" ]; then
+            npx wrangler d1 create preis-tracker
+            id=$(npx wrangler d1 list --json | jq -r '.[] | select(.name=="preis-tracker") | .uuid')
+          fi
+          [ -n "$id" ] || { echo "::error::Datenbank konnte nicht angelegt werden"; exit 1; }
+          sed -i "s/__D1_DATABASE_ID__/$id/" wrangler.jsonc
+
+      - name: Datenbankschema einspielen
+        if: steps.pre.outputs.ready == 'true'
+        run: npx wrangler d1 migrations apply preis-tracker --remote
+
+      - name: App veröffentlichen
+        if: steps.pre.outputs.ready == 'true'
+        run: npx wrangler deploy
+
+      - name: Geheimnisse hinterlegen
+        if: steps.pre.outputs.ready == 'true'
+        env:
+          APP_PASSWORD: ${{ secrets.APP_PASSWORD }}
+          DISPATCH_TOKEN: ${{ secrets.DISPATCH_TOKEN }}
+          APP_URL: ${{ steps.url.outputs.app_url }}
+          REPO: ${{ github.repository }}
+        run: |
+          existing=$(npx wrangler secret list --format json 2>/dev/null | jq -r '.[].name' || true)
+          gen=$(npx tsx scripts/generate-vapid.ts)
+          node scripts/build-secrets.mjs "$existing" "$gen" > "$RUNNER_TEMP/secrets.json"
+          npx wrangler secret bulk "$RUNNER_TEMP/secrets.json"
+          rm -f "$RUNNER_TEMP/secrets.json"
+
+      - name: Erreichbarkeit prüfen
+        if: steps.pre.outputs.ready == 'true'
+        env:
+          APP_URL: ${{ steps.url.outputs.app_url }}
+        run: |
+          for i in 1 2 3 4 5 6; do
+            if curl -fsS "$APP_URL/api/health" | tee /tmp/health.json; then break; fi
+            sleep 10
+          done
+          jq -e '.ok == true' /tmp/health.json
+          {
+            echo "## Die App ist veröffentlicht"
+            echo ""
+            echo "Adresse: **$APP_URL**"
+            echo ""
+            echo "Öffnen Sie diese Adresse auf Mac, iPhone und iPad und melden Sie sich mit Ihrem Passwort an."
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,37 @@
+# Machbarkeitstest: liest echte Produktseiten aus (nur lesen, nichts wird gespeichert)
+# und zeigt, welche Daten automatisch erkannt werden.
+name: Machbarkeitstest Produktseiten
+
+on:
+  workflow_dispatch:
+    inputs:
+      urls:
+        description: 'Produkt-URLs, durch Leerzeichen getrennt'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Seiten auslesen
+        env:
+          URLS: ${{ inputs.urls }}
+        run: |
+          echo "## Ergebnisse" >> "$GITHUB_STEP_SUMMARY"
+          for u in $URLS; do
+            case "$u" in https://*) ;; *) echo "Übersprungen (keine https-Adresse): $u"; continue;; esac
+            echo "### $u" >> "$GITHUB_STEP_SUMMARY"
+            echo '```json' >> "$GITHUB_STEP_SUMMARY"
+            timeout 90 npm run --silent engine -- --probe "$u" | tee -a "$GITHUB_STEP_SUMMARY" || echo '{"fehler": "Zeitüberschreitung oder Abbruch"}' >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          done

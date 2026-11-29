@@ -1,0 +1,237 @@
+// Recherche-Engine: läuft in GitHub Actions (oder lokal mit Node.js).
+// Aufruf:  npm run engine -- --trigger zeitplan [--run-id ID] [--product-id ID]
+// Probe:   npm run engine -- --probe https://beispiel.de/produkt   (nur Extraktion anzeigen, nichts speichern)
+
+import { politeFetch } from './http';
+import { loadEcbRates, type FxTable } from './fx';
+import { blankOffer, evaluatePage, fetchFailureStatus, type EvalContext, type MerchantInfo } from './evaluate';
+import { isMarketplace, profileMerchant } from './merchant';
+import { buildQueries, isLikelyShopUrl, pickQuery } from './queries';
+import { WorkerApi, type ClaimResponse, type ProductResultPayload, type SourceReport } from './api';
+import { TavilyProvider } from './search/tavily';
+import { ExaProvider } from './search/exa';
+import { BraveProvider } from './search/brave';
+import { EbayProvider } from './search/ebay';
+import { QuotaExceededError, type SearchProvider } from './search/types';
+import { extractProduct } from '../shared/extract';
+import { canonicalizeUrl } from '../shared/urlsafety';
+import { EXCLUDED_PLATFORMS, registrableDomain, scoreTrust } from '../shared/trust';
+import type { MatchTarget } from '../shared/match';
+import type { EvaluatedOffer, ProductRecord, VariantRecord } from '../shared/types';
+
+function arg(name: string): string | undefined {
+  const i = process.argv.indexOf(`--${name}`);
+  return i >= 0 ? process.argv[i + 1] : undefined;
+}
+
+const log = (...a: unknown[]) => console.log(new Date().toISOString(), ...a);
+
+function targetOf(p: ProductRecord, v: VariantRecord | null): MatchTarget {
+  return {
+    brand: p.brand, name: p.name, model: p.model, mpn: p.mpn, sku: p.sku, gtin: p.gtin, alt_names: p.alt_names,
+    variant: { size: v?.size ?? null, color: v?.color ?? null, color_code: v?.color_code ?? null, material: v?.material ?? null, fit: v?.fit ?? null, gtin: v?.gtin ?? null, mpn: v?.mpn ?? null },
+  };
+}
+
+async function probe(url: string): Promise<void> {
+  const r = await politeFetch(url);
+  if (!r.ok) { console.log(JSON.stringify({ url, ok: false, kind: r.kind, detail: r.detail, status: r.status }, null, 2)); return; }
+  const ex = extractProduct(r.body, r.url);
+  console.log(JSON.stringify({
+    url, ok: true, http: r.status, bytes: r.body.length, source: ex.source, name: ex.name, brand: ex.brand, mpn: ex.mpn, sku: ex.sku, gtin: ex.gtin,
+    color: ex.color, size: ex.size, image: ex.image, offers: ex.offers.slice(0, 3), variants: ex.variants.length,
+    variant_examples: ex.variants.slice(0, 3).map((v) => ({ name: v.name, size: v.size, color: v.color, gtin: v.gtin, offers: v.offers.slice(0, 1) })),
+  }, null, 2));
+}
+
+interface ProviderState { p: SearchProvider; used: number; limit: number; errors: number; status: SourceReport['status']; detail?: string; calls: number }
+
+async function main(): Promise<void> {
+  const probeUrl = arg('probe');
+  if (probeUrl) { await probe(probeUrl); return; }
+
+  const appUrl = process.env.APP_URL;
+  const token = process.env.ENGINE_TOKEN;
+  if (!appUrl || !token) throw new Error('APP_URL und ENGINE_TOKEN müssen gesetzt sein');
+  const api = new WorkerApi(appUrl, token);
+  const trigger = arg('trigger') ?? 'manuell';
+  const claim: ClaimResponse = await api.claim({ run_id: arg('run-id') || undefined, trigger, product_id: arg('product-id') || undefined, github_run_url: process.env.GITHUB_RUN_URL });
+  if (claim.skip) { log(`Kein Lauf nötig: ${claim.skip}`); return; }
+  const runId = claim.run_id!;
+  const settings = claim.settings!;
+  log(`Lauf ${runId} gestartet (${claim.products!.length} Produkte)`);
+  const month = new Date().toISOString().slice(0, 7);
+
+  let fx: FxTable | null = null;
+  const sourceReports: Record<string, SourceReport> = {};
+  try {
+    fx = await loadEcbRates();
+    await api.fx(fx.date, fx.rates, fx.source);
+    sourceReports.ezb = { id: 'ezb', name: 'EZB-Wechselkurse', status: 'ok', calls: 1, errors: 0, detail: `Kurse vom ${fx.date}` };
+  } catch (e) {
+    sourceReports.ezb = { id: 'ezb', name: 'EZB-Wechselkurse', status: 'fehler', calls: 1, errors: 1, detail: String(e) };
+    log('Wechselkurse nicht verfügbar – Fremdwährungsangebote gelten als unklar', e);
+  }
+
+  const providers: ProviderState[] = [
+    new TavilyProvider(process.env.TAVILY_API_KEY),
+    new ExaProvider(process.env.EXA_API_KEY),
+    new BraveProvider(process.env.BRAVE_API_KEY),
+    new EbayProvider(process.env.EBAY_CLIENT_ID, process.env.EBAY_CLIENT_SECRET),
+  ].map((p) => {
+    const used = claim.usage?.[p.id] ?? 0;
+    const limit = p.monthlyQuota ? Math.floor((p.monthlyQuota * settings.search_budget_pct) / 100) : Infinity;
+    const st: ProviderState = { p, used, limit, errors: 0, calls: 0, status: p.enabled() ? 'ok' : 'deaktiviert' };
+    if (p.enabled() && used >= limit) { st.status = 'limit'; st.detail = `Monatskontingent zu ${settings.search_budget_pct} % ausgeschöpft (${used}/${p.monthlyQuota})`; }
+    return st;
+  });
+
+  const merchants = new Map<string, MerchantInfo & { checked_at: string | null }>();
+  for (const m of claim.merchants ?? []) merchants.set(m.domain, m);
+  const freshMerchant = (m: { checked_at: string | null } | undefined) => !!m?.checked_at && Date.now() - new Date(m.checked_at).getTime() < 30 * 86400000;
+
+  async function ensureMerchant(host: string): Promise<MerchantInfo> {
+    const domain = registrableDomain(host);
+    const existing = merchants.get(domain);
+    if (existing && (freshMerchant(existing) || existing.list_status !== 'none')) return existing;
+    log(`Händler bewerten: ${domain}`);
+    const prof = await profileMerchant(host);
+    const trust = scoreTrust(prof.signals);
+    const info: MerchantInfo & { checked_at: string | null } = {
+      domain, name: existing?.name ?? prof.name, country: existing?.country ?? prof.country,
+      trust_level: trust.level, trust_score: trust.score, trust_reasons: trust.reasons,
+      manual_override: existing?.manual_override ?? null, list_status: existing?.list_status ?? 'none',
+      ships_to_de: existing?.ships_to_de ?? 'unbekannt', duties_included: existing?.duties_included ?? false,
+      shipping_rule: existing?.shipping_rule ?? null, signals: prof.signals, checked_at: new Date().toISOString(),
+    };
+    merchants.set(domain, info);
+    try {
+      await api.merchants([{ domain, name: info.name, country: prof.country, trust_level: trust.level, trust_score: trust.score, trust_reasons: trust.reasons, signals: prof.signals }]);
+    } catch (e) { log('Händlerbewertung konnte nicht gespeichert werden', e); }
+    return info;
+  }
+
+  let ok = 0;
+  let failed = 0;
+  const dayIndex = claim.day_index ?? 0;
+
+  for (const { product, variant, known_offers, official_reference_cents } of claim.products!) {
+    const hb = await api.heartbeat(runId, `Prüfe ${product.name}`).catch(() => ({ ok: true, cancelled: false }));
+    if (hb.cancelled) { log('Lauf wurde abgebrochen'); break; }
+    const now = new Date().toISOString();
+    const target = targetOf(product, variant);
+    const messages: string[] = [];
+    const sources: SourceReport[] = [];
+    const knownUpdates: ProductResultPayload['known_offer_updates'] = [];
+    let officialRef = official_reference_cents ?? product.official_price_cents;
+    try {
+      // A. Offizielle Produktseite
+      let official: EvaluatedOffer | null = null;
+      const offUrl = product.official_url;
+      const offHost = new URL(offUrl).hostname;
+      const offMerchant = await ensureMerchant(offHost).catch(() => merchants.get(registrableDomain(offHost)) ?? null);
+      const baseCtx = { target, now, fx, officialReferenceCents: officialRef ?? null };
+      const offCtx: EvalContext = { ...baseCtx, series: 'offiziell', source: 'offizielle_seite', merchant: offMerchant, isOfficial: true };
+      const r = await politeFetch(offUrl);
+      if (r.ok) {
+        official = evaluatePage(r.body, r.url, offCtx);
+        if (official.total_cents && official.status === 'bestaetigt') officialRef = official.components?.item_cents ?? officialRef;
+        sources.push({ id: 'offiziell', name: 'Offizielle Produktseite', status: official.status === 'bestaetigt' ? 'ok' : 'teilweise', calls: 1, errors: 0, detail: official.status });
+      } else {
+        official = blankOffer(offUrl, offCtx, fetchFailureStatus(r), r.detail);
+        sources.push({ id: 'offiziell', name: 'Offizielle Produktseite', status: 'fehler', calls: 1, errors: 1, detail: r.detail });
+      }
+
+      // B. Kandidaten sammeln: bekannte Angebote, Ihre Links, Suche
+      const seen = new Set<string>([canonicalizeUrl(offUrl)]);
+      const candidates: { url: string; source: string; confirmed: boolean }[] = [];
+      const addCand = (url: string, source: string, confirmed = false) => {
+        const c = canonicalizeUrl(url);
+        if (seen.has(c)) return;
+        let host: string;
+        try { host = new URL(c).hostname; } catch { return; }
+        if (EXCLUDED_PLATFORMS.includes(registrableDomain(host))) { messages.push(`Ausgeschlossen (Privat-/Gebrauchtplattform): ${registrableDomain(host)}`); return; }
+        if (merchants.get(registrableDomain(host))?.list_status === 'block') { messages.push(`Übersprungen (Sperrliste): ${registrableDomain(host)}`); return; }
+        seen.add(c);
+        candidates.push({ url: c, source, confirmed });
+      };
+      for (const l of product.extra_links) addCand(l, 'manuell', false);
+      for (const k of known_offers) addCand(k.url, k.source === 'manuell' ? 'manuell' : 'bekannt', k.confirmed_by_user);
+      const knownCount = candidates.length;
+
+      const queries = buildQueries(product, variant);
+      let searchComplete = true;
+      let newFound = 0;
+      let pi = 0;
+      for (const st of providers) {
+        if (st.status === 'deaktiviert') continue;
+        if (st.used >= st.limit) { st.status = 'limit'; st.detail = st.detail ?? 'Monatskontingent erreicht'; searchComplete = false; continue; }
+        const q = pickQuery(queries, dayIndex, pi++);
+        try {
+          st.used++; st.calls++;
+          const hits = await st.p.search(q, { country: settings.country, maxResults: 10 });
+          let added = 0;
+          for (const h of hits) {
+            if (newFound >= settings.max_new_candidates) break;
+            if (!isLikelyShopUrl(h.url)) continue;
+            const before = candidates.length;
+            addCand(h.url, `suche:${st.p.id}`);
+            if (candidates.length > before) { newFound++; added++; }
+          }
+          sources.push({ id: st.p.id, name: st.p.name, status: 'ok', calls: 1, errors: 0, detail: `„${q}“: ${hits.length} Ergebnisse, ${added} neue Kandidaten` });
+        } catch (e) {
+          st.errors++;
+          searchComplete = false;
+          if (e instanceof QuotaExceededError) { st.status = 'limit'; st.detail = e.message; st.used = st.limit; }
+          else { st.status = 'fehler'; st.detail = String(e).slice(0, 200); }
+          sources.push({ id: st.p.id, name: st.p.name, status: st.status, calls: 1, errors: 1, detail: st.detail });
+        }
+      }
+      if (!providers.some((s) => s.p.enabled())) { searchComplete = false; messages.push('Kein Suchdienst eingerichtet – nur bekannte Händler und Ihre Links wurden geprüft'); }
+
+      // C. Jede Fundstelle direkt auf der Händlerseite prüfen
+      const offers: EvaluatedOffer[] = [];
+      let verifyErrors = 0;
+      await Promise.all(candidates.slice(0, knownCount + settings.max_new_candidates).map(async (c) => {
+        const host = new URL(c.url).hostname;
+        const merchant = await ensureMerchant(host).catch(() => null);
+        const ctx: EvalContext = { ...baseCtx, series: 'alternativ', source: c.source, merchant, isOfficial: false, confirmedByUser: c.confirmed, marketplace: isMarketplace(host), officialReferenceCents: officialRef ?? null };
+        const res = await politeFetch(c.url);
+        let ev: EvaluatedOffer;
+        if (!res.ok) { ev = blankOffer(c.url, ctx, fetchFailureStatus(res), res.detail, merchant ? { level: merchant.trust_level, score: merchant.trust_score, reasons: merchant.trust_reasons, source: 'automatisch' } : undefined); if (res.kind !== 'not_found') verifyErrors++; }
+        else ev = evaluatePage(res.body, res.url, ctx);
+        offers.push(ev);
+        knownUpdates.push({ url: c.url, domain: registrableDomain(host), source: c.source, status: ev.status, score: ev.match.score });
+      }));
+      if (verifyErrors > 0) messages.push(`${verifyErrors} Händlerseite(n) nicht erreichbar oder blockiert`);
+      if (verifyErrors > 0 && verifyErrors === candidates.length) searchComplete = false;
+
+      const payload: ProductResultPayload = {
+        run_id: runId, product_id: product.id, variant_id: variant?.id ?? '', checked_at: now, official, offers,
+        sources, search_complete: searchComplete, messages, known_offer_updates: knownUpdates,
+      };
+      const res = await api.result(payload);
+      log(`${product.name}: offiziell=${official?.status} ${official?.total_cents ?? '-'} | ${offers.length} Angebote geprüft, ${offers.filter((o) => o.status === 'bestaetigt').length} bestätigt | Benachrichtigungen: ${res.notifications}`);
+      ok++;
+    } catch (e) {
+      failed++;
+      log(`Fehler bei ${product.name}:`, e);
+      try {
+        await api.result({ run_id: runId, product_id: product.id, variant_id: variant?.id ?? '', checked_at: now, official: null, offers: [], sources, search_complete: false, messages: [`Technischer Fehler: ${String(e).slice(0, 300)}`], known_offer_updates: [] });
+      } catch { /* ignorieren */ }
+    }
+  }
+
+  for (const st of providers) {
+    if (st.calls > 0) await api.usage(month, st.p.id, st.calls, st.errors).catch(() => undefined);
+    sourceReports[st.p.id] = { id: st.p.id, name: st.p.name, status: st.status, calls: st.calls, errors: st.errors, detail: st.detail };
+  }
+  const status = failed === 0 ? 'erfolgreich' : ok > 0 ? 'teilweise' : 'fehlgeschlagen';
+  await api.finish(runId, status, failed ? `${failed} Produkt(e) mit Fehlern` : null, Object.values(sourceReports));
+  log(`Lauf beendet: ${status} (${ok} ok, ${failed} Fehler)`);
+}
+
+main().catch(async (e) => {
+  console.error('Abbruch der Engine:', e);
+  process.exitCode = 1;
+});

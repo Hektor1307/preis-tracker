@@ -1,0 +1,156 @@
+import { describe, expect, it } from 'vitest';
+import { extractProduct } from '../src/shared/extract';
+import { evaluatePage, type EvalContext, type MerchantInfo } from '../src/engine/evaluate';
+import { scoreMatch, type MatchTarget } from '../src/shared/match';
+import { scoreTrust, analyzeImprintText, type TrustSignals } from '../src/shared/trust';
+import { OFFICIAL_BELT, retailerPage } from './fixtures/pages';
+
+const target: MatchTarget = {
+  brand: 'TESTMARKE', name: 'Ledergürtel Classic', model: 'TM-BELT-100', mpn: 'TM-BELT-100', sku: null, gtin: null, alt_names: ['Classic Leather Belt'],
+  variant: { size: '90', color: 'Schwarz', color_code: null, material: null, fit: null, gtin: '4006381333931', mpn: null },
+};
+const trustedMerchant: MerchantInfo = {
+  domain: 'haendler.example', name: 'Testhändler GmbH', country: 'DE', trust_level: 'vertrauenswuerdig', trust_score: 80, trust_reasons: [],
+  manual_override: null, list_status: 'none', ships_to_de: 'ja', duties_included: false, shipping_rule: null, signals: null,
+};
+const ctx = (p: Partial<EvalContext> = {}): EvalContext => ({ target, series: 'alternativ', source: 'test', merchant: trustedMerchant, isOfficial: false, officialReferenceCents: 39900, fx: null, now: '2026-11-29T07:00:00Z', ...p });
+
+describe('Produktdaten aus JSON-LD (Testdaten)', () => {
+  it('extrahiert Produktgruppe mit Varianten', () => {
+    const ex = extractProduct(OFFICIAL_BELT, 'https://shop.example/guertel');
+    expect(ex.source).toBe('json-ld');
+    expect(ex.name).toBe('Ledergürtel Classic');
+    expect(ex.brand).toBe('TESTMARKE');
+    expect(ex.description).toContain('&');
+    expect(ex.variants).toHaveLength(3);
+    expect(ex.variants[0]).toMatchObject({ size: '90', color: 'Schwarz', gtin: '4006381333931' });
+    expect(ex.variants[0].offers[0].price_minor).toBe(39900);
+    expect(ex.image).toBe('https://shop.example/img/belt.jpg');
+  });
+  it('offizielle Seite: richtige Variante, Versand nach DE kostenlos', () => {
+    const r = evaluatePage(OFFICIAL_BELT, 'https://shop.example/de-de/guertel', ctx({ series: 'offiziell', isOfficial: true, merchant: null }));
+    expect(r.status).toBe('bestaetigt');
+    expect(r.total_cents).toBe(39900);
+    expect(r.availability).toBe('verfuegbar');
+    expect(r.extracted?.gtin).toBe('4006381333931');
+  });
+  it('offizielle Seite: gewünschte Größe ausverkauft', () => {
+    const r = evaluatePage(OFFICIAL_BELT, 'https://shop.example/guertel', ctx({ series: 'offiziell', isOfficial: true, merchant: null, target: { ...target, variant: { ...target.variant, size: '95', gtin: null } } }));
+    expect(r.status).toBe('ausverkauft');
+  });
+  it('offizielle Seite: Größe existiert nicht', () => {
+    const r = evaluatePage(OFFICIAL_BELT, 'https://shop.example/guertel', ctx({ series: 'offiziell', isOfficial: true, merchant: null, target: { ...target, variant: { ...target.variant, size: '110', gtin: null } } }));
+    expect(r.status).toBe('groesse_nicht_verfuegbar');
+  });
+});
+
+describe('Exakte Produktidentifikation', () => {
+  it('erkennt exakt passendes Angebot (GTIN der Variante)', () => {
+    const html = retailerPage({ name: 'TESTMARKE Ledergürtel Classic Schwarz', gtin: '4006381333931', color: 'Schwarz', size: '90', price: '379.00', shippingDe: 0 });
+    const r = evaluatePage(html, 'https://haendler.example/p/1', ctx());
+    expect(r.match.level).toBe('sicher');
+    expect(r.status).toBe('bestaetigt');
+    expect(r.total_cents).toBe(37900);
+  });
+  it('schließt falsche Größe aus', () => {
+    const html = retailerPage({ name: 'TESTMARKE Ledergürtel Classic Schwarz', sku: 'TM-BELT-100', color: 'Schwarz', size: '100', price: '299.00', shippingDe: 0 });
+    const r = evaluatePage(html, 'https://haendler.example/p/2', ctx());
+    expect(r.status).toBe('kein_treffer');
+    expect(r.status_detail).toContain('Größe');
+  });
+  it('schließt falsche Farbe aus', () => {
+    const html = retailerPage({ name: 'TESTMARKE Ledergürtel Classic', sku: 'TM-BELT-100', color: 'Braun', size: '90', price: '299.00', shippingDe: 0 });
+    const r = evaluatePage(html, 'https://haendler.example/p/3', ctx());
+    expect(r.status).toBe('kein_treffer');
+    expect(r.status_detail).toContain('Farbe');
+  });
+  it('schließt abweichende GTIN (andere Variante) aus', () => {
+    const html = retailerPage({ name: 'TESTMARKE Ledergürtel Classic Schwarz 95', gtin: '4006381333948', price: '299.00', shippingDe: 0 });
+    expect(evaluatePage(html, 'https://haendler.example/p/4', ctx()).status).toBe('kein_treffer');
+  });
+  it('schließt ähnliches, aber nicht identisches Modell aus (Generation)', () => {
+    const t: MatchTarget = { brand: 'TESTMARKE', name: 'Kopfhörer Pro 2', model: null, mpn: 'TMK-PRO2', sku: null, gtin: null, alt_names: [], variant: { size: null, color: null, color_code: null, material: null, fit: null, gtin: null, mpn: null } };
+    expect(scoreMatch(t, { title: 'TESTMARKE Kopfhörer Pro 3', brand: 'TESTMARKE', gtin: null, mpn: null, sku: null, color: null, size: null, material: null }).level).toBe('kein_treffer');
+    expect(scoreMatch(t, { title: 'TESTMARKE Kopfhörer Pro Max 2', brand: 'TESTMARKE', gtin: null, mpn: null, sku: null, color: null, size: null, material: null }).level).toBe('kein_treffer');
+    expect(scoreMatch(t, { title: 'TESTMARKE Kopfhörer Pro 2 TMK-PRO2', brand: 'TESTMARKE', gtin: null, mpn: 'TMK-PRO2', sku: null, color: null, size: null, material: null }).level).toBe('sicher');
+  });
+  it('schließt Zubehör und Replikate aus', () => {
+    expect(scoreMatch(target, { title: 'Hülle für TESTMARKE Ledergürtel Classic', brand: null, gtin: null, mpn: null, sku: null, color: null, size: null, material: null }).level).toBe('kein_treffer');
+    expect(scoreMatch(target, { title: 'TESTMARKE Ledergürtel Classic Replica 1:1', brand: 'TESTMARKE', gtin: null, mpn: null, sku: null, color: null, size: null, material: null }).level).toBe('kein_treffer');
+  });
+  it('schließt andere Marke aus', () => {
+    expect(scoreMatch(target, { title: 'Ledergürtel Classic', brand: 'ANDEREMARKE', gtin: null, mpn: null, sku: null, color: null, size: null, material: null }).level).toBe('kein_treffer');
+  });
+  it('ohne Produktkennung höchstens unbestätigter Treffer', () => {
+    const m = scoreMatch(target, { title: 'TESTMARKE Ledergürtel Classic Schwarz 90', brand: 'TESTMARKE', gtin: null, mpn: null, sku: null, color: 'Schwarz', size: '90', material: null });
+    expect(m.level).not.toBe('sicher');
+  });
+  it('schließt ausverkaufte Angebote aus', () => {
+    const html = retailerPage({ name: 'TESTMARKE Ledergürtel Classic Schwarz', gtin: '4006381333931', price: '299.00', availability: 'OutOfStock', shippingDe: 0 });
+    expect(evaluatePage(html, 'https://haendler.example/p/5', ctx()).status).toBe('ausverkauft');
+  });
+  it('nicht ausreichend überprüfte Händler zählen nicht als Bestpreis', () => {
+    const html = retailerPage({ name: 'TESTMARKE Ledergürtel Classic Schwarz', gtin: '4006381333931', price: '349.00', shippingDe: 0 });
+    const r = evaluatePage(html, 'https://unbekannt.example/p', ctx({ merchant: { ...trustedMerchant, trust_level: 'nicht_pruefbar', trust_score: 35 } }));
+    expect(r.status).toBe('haendler_nicht_pruefbar');
+  });
+  it('auffällig billige Angebote werden als verdächtig markiert', () => {
+    const html = retailerPage({ name: 'TESTMARKE Ledergürtel Classic Schwarz', gtin: '4006381333931', price: '99.00', shippingDe: 0 });
+    const r = evaluatePage(html, 'https://haendler.example/p/6', ctx());
+    expect(r.trust.level).toBe('verdaechtig');
+    expect(r.status).toBe('haendler_verdaechtig');
+  });
+  it('Versandkosten unbekannt -> unvollständig berechnet', () => {
+    const html = retailerPage({ name: 'TESTMARKE Ledergürtel Classic Schwarz', gtin: '4006381333931', price: '359.00', shippingDe: null });
+    const r = evaluatePage(html, 'https://haendler.example/p/7', ctx());
+    expect(r.status).toBe('versand_unbekannt');
+    expect(r.complete).toBe(false);
+    expect(r.total_cents).toBeNull();
+  });
+  it('Versandkosten werden addiert', () => {
+    const html = retailerPage({ name: 'TESTMARKE Ledergürtel Classic Schwarz', gtin: '4006381333931', price: '359.00', shippingDe: 4.95 });
+    expect(evaluatePage(html, 'https://haendler.example/p/8', ctx()).total_cents).toBe(36395);
+  });
+  it('internationale Preise werden mit EZB-Kurs umgerechnet (verzollt)', () => {
+    const html = retailerPage({ name: 'TESTMARKE Ledergürtel Classic Schwarz', gtin: '4006381333931', price: '330.00', currency: 'GBP', shippingDe: 15 });
+    const r = evaluatePage(html, 'https://uk.example/p', ctx({ merchant: { ...trustedMerchant, country: 'GB', duties_included: true }, fx: { date: '2026-11-27', rates: { GBP: '0.8400' }, source: 'EZB' } }));
+    expect(r.status).toBe('bestaetigt');
+    expect(r.total_cents).toBe(39286 + 1786);
+    expect(r.fx?.rate).toBe('0.8400');
+    expect(r.original_currency).toBe('GBP');
+  });
+  it('B-Ware und Outlet werden gekennzeichnet', () => {
+    const html = retailerPage({ name: 'TESTMARKE Ledergürtel Classic Schwarz (B-Ware)', title: 'B-Ware: TESTMARKE Ledergürtel', gtin: '4006381333931', price: '320.00', shippingDe: 0 });
+    const r = evaluatePage(html, 'https://haendler.example/b-ware/p', ctx());
+    expect(r.condition).toBe('bware');
+    expect(r.condition_note).toBeTruthy();
+    const o = evaluatePage(retailerPage({ name: 'TESTMARKE Ledergürtel Classic Schwarz', gtin: '4006381333931', price: '330.00', shippingDe: 0 }), 'https://haendler.example/outlet/p', ctx());
+    expect(o.condition).toBe('outlet');
+  });
+  it('gebrauchte Ware wird ausgeschlossen', () => {
+    const html = retailerPage({ name: 'TESTMARKE Ledergürtel Classic Schwarz', gtin: '4006381333931', price: '200.00', condition: 'UsedCondition', shippingDe: 0 });
+    const r = evaluatePage(html, 'https://haendler.example/p/9', ctx({ officialReferenceCents: null }));
+    expect(r.condition).toBe('gebraucht');
+  });
+  it('Marktplatz-Drittverkäufer gelten als nicht überprüfbar', () => {
+    const html = retailerPage({ name: 'TESTMARKE Ledergürtel Classic Schwarz', gtin: '4006381333931', price: '360.00', shippingDe: 0, seller: 'Irgendwer Handel' });
+    const r = evaluatePage(html, 'https://marktplatz.example/p', ctx({ marketplace: true, merchant: { ...trustedMerchant, name: 'Marktplatz' } }));
+    expect(r.trust.level).toBe('nicht_pruefbar');
+    expect(r.status).toBe('haendler_nicht_pruefbar');
+  });
+});
+
+describe('Händlerbewertung', () => {
+  const base: TrustSignals = { domain: 'neu-shop.example', imprint_found: true, company_id_found: true, company_name: 'Neu Shop GmbH', address_found: true, email_found: true, phone_found: true, shipping_page_found: true, returns_page_found: true, domain_age_days: 3000, payment_methods: ['PayPal', 'Rechnung'], only_prepayment: false, price_anomaly: false, marketplace_third_party: false, marketplace_seller_name: null, counterfeit_hints: false, authorized_dealer: null, https: true, incomplete: false };
+  it('gut dokumentierter alter Shop ist vertrauenswürdig', () => expect(scoreTrust(base).level).toBe('vertrauenswuerdig'));
+  it('junge Domain ist verdächtig', () => expect(scoreTrust({ ...base, domain_age_days: 40 }).level).toBe('verdaechtig'));
+  it('ohne Impressum und Kontakt nicht ausreichend überprüfbar/verdächtig', () => {
+    const l = scoreTrust({ ...base, imprint_found: false, company_id_found: false, address_found: false, email_found: false, phone_found: false, returns_page_found: false, domain_age_days: null }).level;
+    expect(['nicht_pruefbar', 'verdaechtig']).toContain(l);
+  });
+  it('Begründung ist nachvollziehbar', () => expect(scoreTrust(base).reasons.length).toBeGreaterThan(5));
+  it('erkennt Impressumsangaben', () => {
+    const a = analyzeImprintText('Impressum Musterhandel GmbH, Musterstraße 1, 10115 Berlin, Deutschland. Tel.: +49 30 1234567, E-Mail: info@musterhandel.example. Registergericht: Amtsgericht Berlin HRB 123456. USt-IdNr.: DE123456789');
+    expect(a).toMatchObject({ company_id_found: true, address_found: true, email_found: true, phone_found: true, company_name: 'Musterhandel GmbH' });
+  });
+});
