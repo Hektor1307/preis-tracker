@@ -114,7 +114,8 @@ export async function politeFetch(inputUrl: string, opts: FetchOptions = {}): Pr
         await politeWait(u.host);
         res = await rawFetch(u.toString(), timeoutMs, accept);
       } catch (e) {
-        lastErr = e instanceof Error ? e.message : String(e);
+        const msg = e instanceof Error ? e.message : String(e);
+        lastErr = /abort/i.test(msg) ? `keine Antwort innerhalb von ${Math.round(timeoutMs / 1000)} Sekunden` : /fetch failed|ENOTFOUND|ECONNREFUSED|ECONNRESET/i.test(msg) ? 'Verbindung fehlgeschlagen' : msg;
         res = null;
       } finally { release(); }
       if (res && res.status < 500 && res.status !== 429) break;

@@ -5,13 +5,15 @@ import { b64urlDecode, b64urlEncode, enc, nowIso, sha256, timingSafeEqual } from
 const COOKIE = '__Host-pt_session';
 const SESSION_DAYS = 90;
 
-async function hmacKey(secret: string): Promise<CryptoKey> {
-  return crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
+/** Schlüssel hängt auch vom Passwort ab: Eine Passwortänderung meldet alle Geräte ab. */
+async function sessionKey(env: Env): Promise<CryptoKey> {
+  const material = await crypto.subtle.digest('SHA-256', enc.encode(`${env.SESSION_SECRET}\u0000${env.APP_PASSWORD ?? ''}`));
+  return crypto.subtle.importKey('raw', material, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
 }
 
 export async function createSessionCookie(env: Env): Promise<string> {
   const payload = b64urlEncode(enc.encode(JSON.stringify({ exp: Date.now() + SESSION_DAYS * 86400000, v: 1 })));
-  const sig = b64urlEncode(await crypto.subtle.sign('HMAC', await hmacKey(env.SESSION_SECRET), enc.encode(payload)));
+  const sig = b64urlEncode(await crypto.subtle.sign('HMAC', await sessionKey(env), enc.encode(payload)));
   return `${COOKIE}=${payload}.${sig}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_DAYS * 86400}`;
 }
 
@@ -24,7 +26,7 @@ export async function isAuthenticated(req: Request, env: Env): Promise<boolean> 
   const cookie = req.headers.get('cookie') ?? '';
   const m = new RegExp(`${COOKIE}=([A-Za-z0-9_-]+)\\.([A-Za-z0-9_-]+)`).exec(cookie);
   if (!m) return false;
-  const ok = await crypto.subtle.verify('HMAC', await hmacKey(env.SESSION_SECRET), b64urlDecode(m[2]), enc.encode(m[1]));
+  const ok = await crypto.subtle.verify('HMAC', await sessionKey(env), b64urlDecode(m[2]), enc.encode(m[1]));
   if (!ok) return false;
   try {
     const data = JSON.parse(new TextDecoder().decode(b64urlDecode(m[1]))) as { exp: number };
