@@ -45,7 +45,9 @@ async function rawFetch(url: string, timeoutMs: number, accept: string): Promise
     return await fetch(url, {
       redirect: 'manual',
       signal: ctrl.signal,
-      headers: { 'User-Agent': USER_AGENT, Accept: accept, 'Accept-Language': 'de-DE,de;q=0.9,en;q=0.7' },
+      // Shop-Systeme wie Shopify wählen Land und Währung sonst nach dem Standort des Servers (USA).
+      // Diese Angaben fordern die Ansicht für Kunden in Deutschland an, wie sie ein Besucher aus Deutschland sieht.
+      headers: { 'User-Agent': USER_AGENT, Accept: accept, 'Accept-Language': 'de-DE,de;q=0.9,en;q=0.7', Cookie: 'localization=DE; cart_currency=EUR' },
     });
   } finally { clearTimeout(t); }
 }

@@ -41,7 +41,12 @@ async function probe(url: string): Promise<void> {
     url, ok: true, http: r.status, bytes: r.body.length, source: ex.source, name: ex.name, brand: ex.brand, mpn: ex.mpn, sku: ex.sku, gtin: ex.gtin,
     color: ex.color, size: ex.size, image: ex.image, offers: ex.offers.slice(0, 3), variants: ex.variants.length,
     variant_examples: ex.variants.slice(0, 3).map((v) => ({ name: v.name, size: v.size, color: v.color, gtin: v.gtin, offers: v.offers.slice(0, 1) })),
+    variant_list: ex.variants.map((v) => `${v.size ?? '-'} | ${v.color ?? '-'} | ${v.offers.map((o) => `${o.price_minor} ${o.currency} ${o.availability_raw}`).join(',')}`),
   }, null, 2));
+  if (process.env.PROBE_RAW) {
+    const blocks = [...r.body.matchAll(/<script[^>]*application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1].trim());
+    for (const b of blocks) console.log('LDJSON ' + b.replace(/\s+/g, ' ').slice(0, 6000));
+  }
 }
 
 interface ProviderState { p: SearchProvider; used: number; limit: number; errors: number; status: SourceReport['status']; detail?: string; calls: number }

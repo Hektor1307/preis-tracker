@@ -26,6 +26,7 @@ jobs:
       - name: Seiten auslesen
         env:
           URLS: ${{ inputs.urls }}
+          PROBE_RAW: '1'
         run: |
           echo "## Ergebnisse" >> "$GITHUB_STEP_SUMMARY"
           for u in $URLS; do
