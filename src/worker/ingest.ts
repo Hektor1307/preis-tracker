@@ -134,10 +134,11 @@ async function usage(req: Request, env: Env): Promise<Response> {
 }
 
 async function finish(req: Request, env: Env): Promise<Response> {
-  const b = await readJson<{ run_id: string; status: string; error: string | null; sources: unknown }>(req);
+  const b = await readJson<{ run_id: string; status: string; error: string | null; sources: unknown; products_priced?: number }>(req);
   const st = ['erfolgreich', 'teilweise', 'fehlgeschlagen'].includes(b.status) ? b.status : 'fehlgeschlagen';
-  await env.DB.prepare("UPDATE runs SET status = ?, error = ?, sources = ?, finished_at = ? WHERE id = ? AND status = 'laeuft'")
-    .bind(st, b.error, JSON.stringify(b.sources ?? []).slice(0, 20000), nowIso(), b.run_id).run();
+  const priced = Math.max(0, Math.min(1000, Number(b.products_priced) | 0));
+  await env.DB.prepare("UPDATE runs SET status = ?, error = ?, sources = ?, products_priced = ?, finished_at = ? WHERE id = ? AND status = 'laeuft'")
+    .bind(st, typeof b.error === 'string' ? b.error.slice(0, 500) : null, JSON.stringify(b.sources ?? []).slice(0, 20000), priced, nowIso(), b.run_id).run();
   await logEvent(env, st === 'erfolgreich' ? 'info' : 'warnung', 'engine', `Prüflauf beendet: ${st}`, { run_id: b.run_id, error: b.error });
   return json({ ok: true });
 }

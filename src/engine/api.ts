@@ -47,5 +47,5 @@ export class WorkerApi {
   fx(date: string, rates: Record<string, string>, source: string) { return this.post<{ ok: boolean }>('/api/engine/fx', { date, rates, source }); }
   result(payload: ProductResultPayload) { return this.post<{ ok: boolean; notifications: number; new_low?: boolean }>('/api/engine/result', payload); }
   usage(month: string, provider: string, calls: number, errors: number) { return this.post<{ ok: boolean }>('/api/engine/usage', { month, provider, calls, errors }); }
-  finish(run_id: string, status: string, error: string | null, sources: SourceReport[]) { return this.post<{ ok: boolean }>('/api/engine/finish', { run_id, status, error, sources }); }
+  finish(run_id: string, status: string, error: string | null, sources: SourceReport[], products_priced = 0) { return this.post<{ ok: boolean }>('/api/engine/finish', { run_id, status, error, sources, products_priced }); }
 }

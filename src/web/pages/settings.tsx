@@ -301,9 +301,9 @@ function SystemSettings() {
       </div>
       <div class="card">
         <h2>Letzte Prüfläufe</h2>
-        <div class="table-wrap"><table><thead><tr><th>Angefordert</th><th>Auslöser</th><th>Status</th><th>Produkte</th><th>Details</th></tr></thead>
+        <div class="table-wrap"><table><thead><tr><th>Angefordert</th><th>Auslöser</th><th>Status</th><th>Mit Preis</th><th>Details</th></tr></thead>
           <tbody>{(status.recent_runs as any[]).map((r) => (
-            <tr><td class="tiny">{dateTime(r.requested_at)}</td><td>{TRIGGERS[r.trigger] ?? r.trigger}</td><td><RunBadge s={r.status} /></td><td class="num">{r.products_ok ?? 0} / {r.products_total ?? 0}{r.products_failed ? ` (${r.products_failed} Fehler)` : ''}</td>
+            <tr><td class="tiny">{dateTime(r.requested_at)}</td><td>{TRIGGERS[r.trigger] ?? r.trigger}</td><td><RunBadge s={r.status} error={r.error} /></td><td class="num">{r.products_priced ?? 0} / {r.products_total ?? 0}{r.products_failed ? ` (${r.products_failed} Fehler)` : ''}</td>
               <td class="tiny">{r.error ?? ''}{r.github_run_url && <> <a href={r.github_run_url} target="_blank" rel="noopener noreferrer">Protokoll ↗</a></>}</td></tr>
           ))}</tbody></table></div>
       </div>

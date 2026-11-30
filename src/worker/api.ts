@@ -308,7 +308,7 @@ export async function systemStatus(env: Env) {
   const lastOk = await env.DB.prepare("SELECT * FROM runs WHERE status IN ('erfolgreich','teilweise') ORDER BY finished_at DESC LIMIT 1").first<Record<string, unknown>>();
   const running = await env.DB.prepare("SELECT * FROM runs WHERE status IN ('laeuft','angefordert') ORDER BY requested_at DESC LIMIT 1").first<Record<string, unknown>>();
   const todayDone = await env.DB.prepare("SELECT id FROM runs WHERE run_day = ? AND trigger IN ('zeitplan','nachholen','zeitplan_github') AND status IN ('erfolgreich','teilweise')").bind(today).first();
-  const recentRuns = await env.DB.prepare('SELECT id, run_day, trigger, status, requested_at, started_at, finished_at, products_total, products_ok, products_failed, error, github_run_url, sources FROM runs ORDER BY requested_at DESC LIMIT 15').all<Record<string, unknown>>();
+  const recentRuns = await env.DB.prepare('SELECT id, run_day, trigger, status, requested_at, started_at, finished_at, products_total, products_ok, products_failed, products_priced, error, github_run_url, sources FROM runs ORDER BY requested_at DESC LIMIT 15').all<Record<string, unknown>>();
   const month = now.toISOString().slice(0, 7);
   const usage = await env.DB.prepare('SELECT provider, calls, errors FROM api_usage WHERE month = ?').bind(month).all<Record<string, unknown>>();
   const events = await env.DB.prepare("SELECT at, level, source, message FROM event_log WHERE level != 'info' ORDER BY at DESC LIMIT 20").all<Record<string, unknown>>();

@@ -63,6 +63,12 @@ Alle Testprodukte heißen „TESTMARKE …“ und verwenden `*.example`-Adressen
 | Push-Verschlüsselung (RFC 8291) und VAPID-Signatur | ✅ gegen unabhängige Referenzbibliothek geprüft |
 | Zeitplan-Auslöser, Sommer-/Winterzeit-Berechnung | ✅ (Unit-Tests; Auslöser lokal) |
 
+## Nachtrag 30.11.2026: erster echter Prüflauf
+
+- Der erste echte Prüflauf über die veröffentlichte App lief technisch vollständig durch: Start aus der App, GitHub Actions, Tavily-Suche und Rückmeldung an die App.
+- Ergebnis für den YSL-Gürtel: Die offizielle Seite blockiert den Abruf. Es gab 6 Suchtreffer, aber 0 bestätigte Preise. Ein Teil der Treffer waren keine Shops (z. B. tracxn.com, tavily.com).
+- Danach geändert: Ein Lauf gilt nur noch als „Abgeschlossen“, wenn mindestens ein Shop mit echtem, bestätigtem Preis gefunden wurde. Sonst zeigt die App „Kein Preis gefunden“, und der Tag zählt nicht als erfolgreich geprüft. Außerdem werden Firmendatenbanken, Suchdienste und ähnliche Nicht-Shops aussortiert.
+
 ## 3. Noch nicht getestet
 
 Diese Punkte können erst nach Ihrer Einrichtung geprüft werden. Ich melde sie erst als erledigt, wenn sie tatsächlich gelaufen sind.

@@ -17,10 +17,10 @@ export function RunStatus({ status, onRun }: { status: any; onRun?: () => void }
       {running && <div class="alert"><span class="spinner" /> Prüfung {running.status === 'angefordert' ? 'angefordert – startet in der Regel innerhalb von 1–2 Minuten' : `läuft seit ${relTime(running.started_at)}`}.</div>}
       {status.missed_days.length > 0 && <div class="alert warn">An {status.missed_days.length} Tag(en) gab es keine erfolgreiche automatische Prüfung: {status.missed_days.map(date).join(', ')}. Für vergangene Tage können keine Preise nachträglich ermittelt werden.</div>}
       <dl class="kv">
-        <dt>Letzte Prüfung</dt><dd>{last ? <>{dateTime(last.finished_at ?? last.started_at ?? last.requested_at)} · <RunBadge s={last.status} />{last.error ? <div class="tiny">{last.error}</div> : null}</> : 'noch keine'}</dd>
-        <dt>Letzte erfolgreiche</dt><dd>{status.last_success ? dateTime(status.last_success.finished_at) : 'noch keine'}</dd>
+        <dt>Letzte Prüfung</dt><dd>{last ? <>{dateTime(last.finished_at ?? last.started_at ?? last.requested_at)} · <RunBadge s={last.status} error={last.error} />{last.error && last.error !== NO_PRICE_ERROR ? <div class="tiny">{last.error}</div> : null}{last.error === NO_PRICE_ERROR ? <div class="tiny">Die Prüfung lief, aber kein Shop zeigte einen echten, bestätigten Preis (z. B. weil der Shop den Abruf blockiert).</div> : null}</> : 'noch keine'}</dd>
+        <dt>Letzte mit Preis</dt><dd>{status.last_success ? dateTime(status.last_success.finished_at) : 'noch keine'}</dd>
         <dt>Nächste geplante</dt><dd>{nextRunText(status)} (täglich {status.check_time} Uhr)</dd>
-        {last && <><dt>Produkte</dt><dd>{last.products_ok} erfolgreich, {last.products_failed} fehlgeschlagen</dd></>}
+        {last && <><dt>Produkte</dt><dd>{last.products_priced ?? 0} mit echtem Preis, {Math.max(0, (last.products_ok ?? 0) - (last.products_priced ?? 0))} ohne Preis, {last.products_failed} mit technischem Fehler</dd></>}
       </dl>
       {okSources.length > 0 && (
         <details style="margin-top:10px"><summary>Datenquellen der letzten Prüfung</summary>
@@ -36,8 +36,11 @@ export function nextRunText(status: any): string {
   return new Date(status.next_run).getTime() <= new Date(status.now).getTime() + 60000 ? 'fällig – startet in Kürze' : dateTime(status.next_run);
 }
 
-export function RunBadge({ s }: { s: string }) {
-  const map: Record<string, [string, string]> = { erfolgreich: ['good', 'Erfolgreich'], teilweise: ['warn', 'Teilweise erfolgreich'], fehlgeschlagen: ['bad', 'Fehlgeschlagen'], abgebrochen: ['bad', 'Abgebrochen'], laeuft: ['info', 'Läuft'], angefordert: ['info', 'Angefordert'] };
+const NO_PRICE_ERROR = 'Kein Shop mit echtem Preis gefunden';
+
+export function RunBadge({ s, error }: { s: string; error?: string | null }) {
+  if (s === 'fehlgeschlagen' && error === NO_PRICE_ERROR) return <span class="badge warn">Kein Preis gefunden</span>;
+  const map: Record<string, [string, string]> = { erfolgreich: ['good', 'Abgeschlossen'], teilweise: ['warn', 'Teilweise abgeschlossen'], fehlgeschlagen: ['bad', 'Fehlgeschlagen'], abgebrochen: ['bad', 'Abgebrochen'], laeuft: ['info', 'Läuft'], angefordert: ['info', 'Angefordert'] };
   const [k, l] = map[s] ?? ['', s];
   return <span class={`badge ${k}`}>{l}</span>;
 }
@@ -95,9 +98,9 @@ export function Dashboard() {
         <div class="kpi"><div class="label">Neue Tiefstpreise heute</div><div class="value" style={{ color: lowsToday ? 'var(--good)' : undefined }}>{lowsToday}</div><div class="sub">{data.recent_lows.length} insgesamt</div></div>
         <div class="kpi"><div class="label">Preissenkungen</div><div class="value">{drops.length}</div><div class="sub">{rises.length} Erhöhungen</div></div>
         <div class="kpi"><div class="label">Nicht verfügbar</div><div class="value">{unavailable.length}</div></div>
-        <div class="kpi"><div class="label">Letzte Prüfung</div><div class="value" style="font-size:1rem">{last ? relTime(last.finished_at ?? last.started_at) : '–'}</div><div class="sub">{last ? <RunBadge s={last.status} /> : 'noch keine'}</div></div>
+        <div class="kpi"><div class="label">Letzte Prüfung</div><div class="value" style="font-size:1rem">{last ? relTime(last.finished_at ?? last.started_at) : '–'}</div><div class="sub">{last ? <RunBadge s={last.status} error={last.error} /> : 'noch keine'}</div></div>
         <div class="kpi"><div class="label">Nächste Prüfung</div><div class="value" style="font-size:1rem">{nextRunText(data.status)}</div></div>
-        <div class="kpi"><div class="label">Prüfungen (letzter Lauf)</div><div class="value">{last ? `${last.products_ok} ✓` : '–'}</div><div class="sub">{last ? `${last.products_failed} fehlgeschlagen` : ''}</div></div>
+        <div class="kpi"><div class="label">Mit echtem Preis (letzter Lauf)</div><div class="value">{last ? `${last.products_priced ?? 0} / ${last.products_total ?? 0}` : '–'}</div><div class="sub">{last ? `${last.products_failed} mit technischem Fehler` : ''}</div></div>
       </div>
 
       <div class="card flush" style="margin-bottom:16px;padding:14px">

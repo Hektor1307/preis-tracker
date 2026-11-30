@@ -135,9 +135,10 @@ async function main() {
   check('Neuer Tiefstpreis bei abgeschalteter Mitteilung: keine Mitteilung', r.json.notifications === 0, r.json);
 
   console.log('Abschluss');
-  check('Lauf abschließen', (await call('/api/engine/finish', { method: 'POST', auth: 'engine', body: { run_id: run, status: 'erfolgreich', error: null, sources: [] } })).status === 200);
+  check('Lauf abschließen', (await call('/api/engine/finish', { method: 'POST', auth: 'engine', body: { run_id: run, status: 'erfolgreich', error: null, sources: [], products_priced: 1 } })).status === 200);
   const st = (await call('/api/status')).json;
   check('Status zeigt letzten Lauf erfolgreich', st.last_run?.status === 'erfolgreich', st.last_run);
+  check('Lauf zählt Produkte mit echtem Preis', st.recent_runs?.[0]?.products_priced === 1, st.recent_runs?.[0]);
   check('Status erkennt fehlende GitHub-Einrichtung', st.config.github_dispatch === false);
   const sched = await fetch(`${BASE}/__scheduled?cron=7+*+*+*+*`);
   check('Zeitplan-Auslöser läuft ohne Absturz', sched.ok, sched.status);

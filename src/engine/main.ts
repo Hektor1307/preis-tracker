@@ -6,7 +6,7 @@ import { politeFetch } from './http';
 import { loadEcbRates, type FxTable } from './fx';
 import { blankOffer, evaluatePage, fetchFailureStatus, type EvalContext, type MerchantInfo } from './evaluate';
 import { isMarketplace, profileMerchant } from './merchant';
-import { buildQueries, isLikelyShopUrl, pickQuery } from './queries';
+import { buildQueries, isLikelyShopUrl, pickQuery, runOutcome } from './queries';
 import { WorkerApi, type ClaimResponse, type ProductResultPayload, type SourceReport } from './api';
 import { TavilyProvider } from './search/tavily';
 import { ExaProvider } from './search/exa';
@@ -113,6 +113,7 @@ async function main(): Promise<void> {
 
   let ok = 0;
   let failed = 0;
+  let priced = 0;
   const dayIndex = claim.day_index ?? 0;
 
   for (const { product, variant, known_offers, official_reference_cents } of claim.products!) {
@@ -213,6 +214,8 @@ async function main(): Promise<void> {
       const res = await api.result(payload);
       log(`${product.name}: offiziell=${official?.status} ${official?.total_cents ?? '-'} | ${offers.length} Angebote geprüft, ${offers.filter((o) => o.status === 'bestaetigt').length} bestätigt | Benachrichtigungen: ${res.notifications}`);
       ok++;
+      const hasRealPrice = (o: EvaluatedOffer | null) => !!o && o.status === 'bestaetigt' && !!o.total_cents;
+      if (hasRealPrice(official) || offers.some(hasRealPrice)) priced++;
     } catch (e) {
       failed++;
       log(`Fehler bei ${product.name}:`, e);
@@ -226,9 +229,10 @@ async function main(): Promise<void> {
     if (st.calls > 0) await api.usage(month, st.p.id, st.calls, st.errors).catch(() => undefined);
     sourceReports[st.p.id] = { id: st.p.id, name: st.p.name, status: st.status, calls: st.calls, errors: st.errors, detail: st.detail };
   }
-  const status = failed === 0 ? 'erfolgreich' : ok > 0 ? 'teilweise' : 'fehlgeschlagen';
-  await api.finish(runId, status, failed ? `${failed} Produkt(e) mit Fehlern` : null, Object.values(sourceReports));
-  log(`Lauf beendet: ${status} (${ok} ok, ${failed} Fehler)`);
+  // Ein Lauf gilt nur als abgeschlossen, wenn mindestens ein Shop mit echtem, bestätigtem Preis gefunden wurde.
+  const { status, error } = runOutcome(ok + failed, failed, priced);
+  await api.finish(runId, status, error, Object.values(sourceReports), priced);
+  log(`Lauf beendet: ${status} (${ok} ok, ${failed} Fehler, ${priced} mit echtem Preis)${error ? ` – ${error}` : ''}`);
 }
 
 main().catch(async (e) => {
