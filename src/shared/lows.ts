@@ -13,11 +13,17 @@ export interface EligibilityInput {
  * Darf dieses Angebot als bestätigter Preis in die Historie / den Vergleich eingehen?
  * Gibt einen Grund zurück, falls nicht.
  */
+/** Alles bekannt außer den Versandkosten (Preis gilt „zzgl. Versand“). */
+export function shippingOnlyUnknown(offer: Pick<EvaluatedOffer, 'components'>): boolean {
+  const c = offer.components;
+  return !!c && c.shipping_cents === null && c.tax_cents !== null && c.duty_cents !== null && c.fees_cents !== null;
+}
+
 export function eligibility({ offer, allowedConditions, listStatus = 'none' }: EligibilityInput): { ok: boolean; reason?: string } {
   if (listStatus === 'block') return { ok: false, reason: 'Händler auf Ihrer Sperrliste' };
   if (offer.status !== 'bestaetigt') return { ok: false, reason: `Status: ${offer.status}` };
   if (offer.total_cents === null || !Number.isInteger(offer.total_cents) || offer.total_cents <= 0) return { ok: false, reason: 'Kein vollständiger Gesamtpreis' };
-  if (!offer.complete) return { ok: false, reason: 'Gesamtpreis unvollständig berechnet' };
+  if (!offer.complete && !shippingOnlyUnknown(offer)) return { ok: false, reason: 'Gesamtpreis unvollständig berechnet' };
   if (offer.availability !== 'verfuegbar') return { ok: false, reason: 'Nicht verfügbar' };
   if (offer.match.level !== 'sicher') return { ok: false, reason: 'Produktübereinstimmung nicht sicher' };
   if (!allowedConditions.includes(offer.condition)) return { ok: false, reason: 'Artikelzustand nicht erlaubt' };

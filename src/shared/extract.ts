@@ -62,7 +62,7 @@ export interface ExtractedProduct {
   site_name: string | null;
 }
 
-const ENTITY_MAP: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', euro: '€', auml: 'ä', ouml: 'ö', uuml: 'ü', Auml: 'Ä', Ouml: 'Ö', Uuml: 'Ü', szlig: 'ß', eacute: 'é', egrave: 'è' };
+const ENTITY_MAP: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', euro: '€', auml: 'ä', ouml: 'ö', uuml: 'ü', Auml: 'Ä', Ouml: 'Ö', Uuml: 'Ü', szlig: 'ß', eacute: 'é', egrave: 'è', ndash: '–', mdash: '—', hellip: '…', rsquo: '’', lsquo: '‘', rdquo: '”', ldquo: '“', bdquo: '„', reg: '®', trade: '™', copy: '©', times: '×', frac12: '½', deg: '°', middot: '·' };
 
 export function decodeEntities(s: string): string {
   return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e: string) => {
@@ -268,10 +268,41 @@ export function extractProduct(html: string, pageUrl?: string): ExtractedProduct
     const parsed = lenientJsonParse(m[1]);
     if (parsed) collectNodes(parsed, nodes);
   }
+  // Knoten mit gleicher @id zusammenführen (manche Shops verteilen ein Produkt auf mehrere Blöcke)
+  // und Verweise wie {"@id": "..."} durch den vollständigen Knoten ersetzen.
+  const byId = new Map<string, any>();
+  for (const n of nodes) {
+    const id = typeof n['@id'] === 'string' ? n['@id'] : null;
+    if (!id || Object.keys(n).length <= 1) continue;
+    const prev = byId.get(id);
+    byId.set(id, prev ? Object.assign(prev, ...Object.entries(n).filter(([k]) => !(k in prev) || k === 'hasVariant' || k === 'offers').map(([k, v]) => ({ [k]: v }))) : n);
+  }
+  const isRef = (v: any) => v && typeof v === 'object' && !Array.isArray(v) && typeof v['@id'] === 'string' && Object.keys(v).length === 1;
+  const resolveRefs = (obj: any, depth: number, seen: Set<any>): void => {
+    if (!obj || typeof obj !== 'object' || depth > 7 || seen.has(obj)) return;
+    seen.add(obj);
+    for (const k of Object.keys(obj)) {
+      if (k === '@id') continue;
+      const v = obj[k];
+      if (Array.isArray(v)) { v.forEach((x, i) => { if (isRef(x) && byId.has(x['@id'])) v[i] = byId.get(x['@id']); else resolveRefs(x, depth + 1, seen); }); }
+      else if (isRef(v) && byId.has(v['@id'])) obj[k] = byId.get(v['@id']);
+      else resolveRefs(v, depth + 1, seen);
+    }
+  };
+  const merged: any[] = [];
+  const usedIds = new Set<string>();
+  for (const n of nodes) {
+    const id = typeof n['@id'] === 'string' ? n['@id'] : null;
+    if (id && byId.has(id)) { if (usedIds.has(id)) continue; usedIds.add(id); merged.push(byId.get(id)); }
+    else if (!isRef(n)) merged.push(n);
+  }
+  const seenRefs = new Set<any>();
+  for (const n of merged) resolveRefs(n, 0, seenRefs);
+  nodes.length = 0; nodes.push(...merged);
   const productNodes = nodes.filter((n) => typeOf(n).some((t) => t === 'Product' || t === 'ProductGroup' || t === 'IndividualProduct' || t === 'ProductModel' || t === 'Car'));
   if (productNodes.length > 0) {
     // Hauptprodukt: ProductGroup bevorzugen, sonst erstes Product mit Angeboten
-    const main = productNodes.find((n) => typeOf(n).includes('ProductGroup')) ?? productNodes.find((n) => n.offers) ?? productNodes[0];
+    const main = productNodes.find((n) => typeOf(n).includes('ProductGroup') && (n.hasVariant || n.offers)) ?? productNodes.find((n) => typeOf(n).includes('ProductGroup')) ?? productNodes.find((n) => n.offers) ?? productNodes[0];
     result.source = 'json-ld';
     result.name = cleanText(main.name, 300);
     result.brand = nameOf(main.brand) ?? nameOf(main.manufacturer);
@@ -286,7 +317,7 @@ export function extractProduct(html: string, pageUrl?: string): ExtractedProduct
     result.image = firstImage(main.image);
     result.category = cleanText(typeof main.category === 'object' ? main.category?.name : main.category, 200);
     result.offers = parseOffers(main.offers, { sku: result.sku, gtin: result.gtin, size: result.size, color: result.color });
-    const variantNodes = [...asArray(main.hasVariant), ...productNodes.filter((n) => n !== main && (n.isVariantOf || typeOf(n).includes('Product')))];
+    const variantNodes = [...asArray(main.hasVariant), ...productNodes.filter((n) => n !== main && (n.isVariantOf || (typeOf(n).includes('Product') && n.offers)))];
     const seen = new Set<any>();
     for (const v of variantNodes) {
       if (!v || typeof v !== 'object' || seen.has(v)) continue;

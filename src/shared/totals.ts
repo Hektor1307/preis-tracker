@@ -75,14 +75,17 @@ export function computeTotal(i: TotalInput): TotalResult {
     tax = null; duty = null; status = 'einfuhrkosten_unbekannt';
     notes.push(country ? `Händler außerhalb der EU (${country}): Einfuhrumsatzsteuer (19 %), Zoll (seit 01.07.2026 mind. 3 € pro Warenposition bis 150 €) und Gebühren des Paketdienstes können anfallen` : 'Sitz des Händlers unbekannt – Einfuhrabgaben können nicht ausgeschlossen werden');
   }
-  if (shipping === null && status === 'bestaetigt') status = 'versand_unbekannt';
+  // Versandkosten nicht angegeben: Der Artikelpreis aus dem Shop zählt trotzdem als echter Preis,
+  // wird aber überall als „zzgl. Versand“ gekennzeichnet (nichts wird geschätzt).
+  const shippingUnknown = shipping === null && status === 'bestaetigt';
+  if (shippingUnknown) notes.push('Versandkosten auf der Shop-Seite nicht angegeben – Preis zzgl. Versand');
 
   const components: PriceComponents = {
     item_cents: item, shipping_cents: shipping, tax_cents: tax, duty_cents: duty, fees_cents: fees,
     vat_included: i.vat_included, notes,
   };
   const complete = status === 'bestaetigt' && shipping !== null && tax !== null && duty !== null && fees !== null;
-  const total = complete ? item + shipping! + tax! + duty! + fees! : null;
-  const original_total_minor = complete ? i.price_minor + (shippingOrigMinor ?? (cur === 'EUR' ? shipping! : 0)) : null;
+  const total = complete ? item + shipping! + tax! + duty! + fees! : shippingUnknown ? item + tax! + duty! + fees! : null;
+  const original_total_minor = complete ? i.price_minor + (shippingOrigMinor ?? (cur === 'EUR' ? shipping! : 0)) : shippingUnknown ? i.price_minor : null;
   return { components, total_cents: total, complete, status, original_total_minor };
 }

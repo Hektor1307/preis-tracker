@@ -281,6 +281,7 @@ function SystemSettings() {
   const [error, setError] = useState<unknown>(null);
   const load = () => { api('/api/status').then(setStatus).catch(setError); api('/api/log').then(setLog).catch(() => setLog([])); };
   useEffect(() => { load(); }, []);
+  useEffect(() => { if (!status?.running) return; const t = setTimeout(load, 10000); return () => clearTimeout(t); }, [status]);
   if (error) return <ErrorBox error={error} />;
   if (!status) return <Loading />;
   async function runAll() { try { await api('/api/runs', { method: 'POST' }); load(); } catch (e) { setError(e); } }

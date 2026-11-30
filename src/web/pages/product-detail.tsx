@@ -23,12 +23,12 @@ function OfferCard({ o, onConfirm }: { o: any; onConfirm?: (url: string) => void
         <details style="margin-top:4px"><summary>Begründung</summary>
           {o.match?.reasons?.length > 0 && <><div class="tiny" style="margin-top:6px"><strong>Produktübereinstimmung</strong></div><ul class="reasons">{o.match.reasons.map((r: any) => <li>{r.points ? `${r.points > 0 ? '+' : ''}${r.points}: ` : ''}{r.text}</li>)}</ul></>}
           {o.trust?.reasons?.length > 0 && <><div class="tiny" style="margin-top:6px"><strong>Händlerbewertung{o.trust.score !== null ? ` (${o.trust.score}/100)` : ''}</strong> – keine Garantie für die tatsächliche Seriosität</div><ul class="reasons">{o.trust.reasons.map((r: any) => <li>{r.points ? `${r.points > 0 ? '+' : ''}${r.points}: ` : ''}{r.text}</li>)}</ul></>}
-          {c && <div style="margin-top:6px"><PriceBreakdown r={{ ...c, total_cents: o.total_cents, original_currency: o.original_currency, original_total_minor: o.original_total_minor, fx_rate: o.fx?.rate, fx_source: o.fx?.source, fx_date: o.fx?.date }} /></div>}
+          {c && <div style="margin-top:6px"><PriceBreakdown r={{ ...c, shipping_known: c.shipping_cents === null ? 0 : 1, total_cents: o.total_cents, original_currency: o.original_currency, original_total_minor: o.original_total_minor, fx_rate: o.fx?.rate, fx_source: o.fx?.source, fx_date: o.fx?.date }} /></div>}
         </details>
         <div class="row" style="gap:10px;margin-top:4px"><ExtLink href={o.url}>Zum Angebot</ExtLink>{onConfirm && o.match?.level === 'unsicher' && <button class="small" onClick={() => onConfirm(o.url)}>Ist exakt mein Produkt</button>}</div>
       </div>
       <div style="text-align:right">
-        <div class="num"><strong>{o.total_cents !== null ? euro(o.total_cents) : c ? <>{euro(c.item_cents)}<div class="tiny">+ unbekannte Kosten</div></> : '–'}</strong></div>
+        <div class="num"><strong>{o.total_cents !== null ? <>{euro(o.total_cents)}{c && c.shipping_cents === null ? <div class="tiny">zzgl. Versand</div> : null}</> : c ? <>{euro(c.item_cents)}<div class="tiny">+ unbekannte Kosten</div></> : '–'}</strong></div>
         {o.original_currency && o.original_currency !== 'EUR' && o.original_price_minor && <div class="tiny">{formatMoney(o.original_price_minor, o.original_currency)}</div>}
       </div>
     </div>
@@ -162,7 +162,7 @@ export function ProductDetail({ id }: { id: string }) {
           <thead><tr><th>Datum</th><th>Preisreihe</th><th>Händler</th><th>Zustand</th><th>Produkt</th><th>Versand</th><th>Gesamt</th><th>Geprüft</th><th>Link</th></tr></thead>
           <tbody>{[...d.history].reverse().map((h: any) => (
             <tr><td>{date(h.day)}</td><td>{h.series === 'offiziell' ? 'Offiziell' : 'Alternativ'}</td><td>{h.merchant_name}</td><td><ConditionBadge c={h.condition} /></td>
-              <td class="num">{euro(h.item_cents)}</td><td class="num">{h.shipping_cents ? euro(h.shipping_cents) : 'frei'}</td><td class="num"><strong>{euro(h.total_cents)}</strong>{h.total_cents === s.low ? ' ▼' : ''}</td>
+              <td class="num">{euro(h.item_cents)}</td><td class="num">{h.shipping_known === 0 ? 'zzgl.' : h.shipping_cents ? euro(h.shipping_cents) : 'frei'}</td><td class="num"><strong>{euro(h.total_cents)}</strong>{h.total_cents === s.low ? ' ▼' : ''}</td>
               <td class="tiny">{dateTime(h.observed_at)}</td><td><ExtLink href={h.offer_url} historic>Angebot</ExtLink></td></tr>
           ))}</tbody>
         </table></div>

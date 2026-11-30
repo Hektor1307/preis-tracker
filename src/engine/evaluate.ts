@@ -59,11 +59,32 @@ function variantMatches(v: { size: string | null; color: string | null; gtin: st
 interface Selection { offer: ExtractedOffer | null; variant: ExtractedVariant | null; status?: OfferStatus; note?: string; variantConfirmed: boolean }
 
 /** Wählt die gewünschte Variante und deren Angebot. */
-export function selectVariantOffer(ex: ExtractedProduct, want: MatchTarget['variant']): Selection {
+/** Variantenkennung aus der Adresse (z. B. Shopify ?variant=123), um die verlinkte Variante zu bevorzugen. */
+function urlVariantKey(u: string | null | undefined): string | null {
+  if (!u) return null;
+  try { const x = new URL(u, 'https://x.invalid'); return x.searchParams.get('variant') ?? x.searchParams.get('size') ?? null; } catch { return null; }
+}
+
+export function selectVariantOffer(ex: ExtractedProduct, want: MatchTarget['variant'], pageUrl?: string): Selection {
   const wantsVariant = !!(want.size || want.color || want.color_code || want.gtin);
   const usable = (offers: ExtractedOffer[]) => offers.filter((o) => o.price_minor !== null && o.price_minor > 0 && !(o.eligible_region.length && !o.eligible_region.some((r) => /^(DE|EU|DEU|GERMANY|DEUTSCHLAND)$/i.test(r))));
   if (ex.variants.length > 0 && wantsVariant) {
-    const scored = ex.variants.map((v) => ({ v, m: variantMatches(v, want) }));
+    // Fehlt Farbe oder Größe an der Variante, gilt die Angabe des Produkts (z. B. eine Farbe pro Seite bei Zalando)
+    const productLevel = variantMatches({ size: ex.size, color: ex.color, gtin: null, sku: null, mpn: null }, want);
+    const scored = ex.variants.map((v) => {
+      const m = variantMatches(v, want);
+      if (m.color === null && productLevel.color !== null) m.color = productLevel.color;
+      if (m.size === null && productLevel.size !== null) m.size = productLevel.size;
+      return { v, m };
+    });
+    const pageKey = urlVariantKey(pageUrl);
+    if (pageKey) {
+      const linked = scored.find(({ v }) => urlVariantKey(v.url) === pageKey || v.offers.some((o) => urlVariantKey(o.url) === pageKey));
+      if (linked && (linked.m.id || ((linked.m.size ?? true) && (linked.m.color ?? true)))) {
+        const lo = usable(linked.v.offers);
+        if (lo.length) return { offer: lo[0], variant: linked.v, variantConfirmed: true };
+      }
+    }
     const exact = scored.filter(({ m }) => m.id || ((m.size ?? true) && (m.color ?? true) && (want.size ? m.size === true : true) && (want.color || want.color_code ? m.color === true : true)));
     if (exact.length === 0) {
       const sizeKnown = scored.some(({ m }) => m.size !== null);
@@ -161,7 +182,7 @@ export function evaluatePage(html: string, pageUrl: string, ctx: EvalContext): E
 export function evaluateExtracted(ex: ExtractedProduct, pageUrl: string, ctx: EvalContext): EvaluatedOffer {
   let trust = merchantTrust(ctx);
   if (ex.source === 'none') return { ...blankOffer(pageUrl, ctx, 'preis_unklar', 'Keine maschinenlesbaren Produktdaten (JSON-LD/Microdata) auf der Seite gefunden', trust) };
-  const sel = selectVariantOffer(ex, ctx.target.variant);
+  const sel = selectVariantOffer(ex, ctx.target.variant, pageUrl);
   const extracted = {
     name: ex.name ?? undefined, color: sel.variant?.color ?? ex.color ?? sel.offer?.color ?? undefined,
     size: sel.variant?.size ?? ex.size ?? sel.offer?.size ?? undefined, gtin: sel.variant?.gtin ?? sel.offer?.gtin ?? ex.gtin ?? undefined,
@@ -225,6 +246,9 @@ export function evaluateExtracted(ex: ExtractedProduct, pageUrl: string, ctx: Ev
   if (!merchantCountry && ctx.isOfficial && currency === 'EUR' && /\/(de|de-de|de_de|eu|de-at|en-de|de-en)(\/|$|\?)/i.test(new URL(pageUrl).pathname + '/')) {
     merchantCountry = 'DE';
     assumption = 'Annahme: Verkauf innerhalb der EU (Euro-Preis auf der deutschen Länderseite der Marke)';
+  } else if (!merchantCountry && ctx.isOfficial && currency === 'EUR' && offer.vat_included !== false && /\.(de|at)$/i.test(new URL(pageUrl).hostname)) {
+    merchantCountry = 'DE';
+    assumption = 'Annahme: Verkauf innerhalb der EU (Euro-Preis auf einer deutschen bzw. österreichischen Shop-Adresse)';
   }
   const total = computeTotal({
     price_minor: offer.price_minor!, currency, vat_included: offer.vat_included, shipping_minor_de: ship.minor,

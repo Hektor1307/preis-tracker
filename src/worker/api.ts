@@ -232,13 +232,13 @@ async function overview(env: Env, url: URL): Promise<Response> {
       WHERE p.is_test = 0 AND ${includeArchived ? "p.status = 'archived'" : "p.status != 'archived'"} ORDER BY p.created_at`).all<Record<string, unknown>>();
   const products = (prods.results ?? []).map((r) => ({ ...rowToProduct(r), variant_label: r.variant_label ?? null, variant_size: r.v_size ?? null, variant_color: r.v_color ?? null }));
   // Kompakte Preisreihen: [Tag, offiziell, alternativ, Händler(alt), Zustand(alt), Zustand(off)]
-  const rows = await env.DB.prepare(`SELECT d.product_id, d.day, d.series, d.total_cents, d.merchant_name, d.condition FROM daily_prices d
-      JOIN products p ON p.id = d.product_id AND d.variant_id = p.current_variant_id WHERE d.is_test = 0 ORDER BY d.day`).all<{ product_id: string; day: string; series: string; total_cents: number; merchant_name: string; condition: string }>();
-  const series: Record<string, Record<string, { o: number | null; a: number | null; om: string | null; am: string | null; oc: string | null; ac: string | null }>> = {};
+  const rows = await env.DB.prepare(`SELECT d.product_id, d.day, d.series, d.total_cents, d.merchant_name, d.condition, d.shipping_known FROM daily_prices d
+      JOIN products p ON p.id = d.product_id AND d.variant_id = p.current_variant_id WHERE d.is_test = 0 ORDER BY d.day`).all<{ product_id: string; day: string; series: string; total_cents: number; merchant_name: string; condition: string; shipping_known: number }>();
+  const series: Record<string, Record<string, { o: number | null; a: number | null; om: string | null; am: string | null; oc: string | null; ac: string | null; os: number; as: number }>> = {};
   for (const r of rows.results ?? []) {
     const p = (series[r.product_id] ??= {});
-    const d = (p[r.day] ??= { o: null, a: null, om: null, am: null, oc: null, ac: null });
-    if (r.series === 'offiziell') { d.o = r.total_cents; d.om = r.merchant_name; d.oc = r.condition; } else { d.a = r.total_cents; d.am = r.merchant_name; d.ac = r.condition; }
+    const d = (p[r.day] ??= { o: null, a: null, om: null, am: null, oc: null, ac: null, os: 1, as: 1 });
+    if (r.series === 'offiziell') { d.o = r.total_cents; d.om = r.merchant_name; d.oc = r.condition; d.os = r.shipping_known ?? 1; } else { d.a = r.total_cents; d.am = r.merchant_name; d.ac = r.condition; d.as = r.shipping_known ?? 1; }
   }
   const latestChecks = await env.DB.prepare(`SELECT c.product_id, c.checked_at, c.official_status, c.alternative_status, c.search_complete, c.messages FROM checks c
       JOIN (SELECT product_id, MAX(checked_at) AS m FROM checks GROUP BY product_id) x ON x.product_id = c.product_id AND x.m = c.checked_at`).all<Record<string, unknown>>();
@@ -250,7 +250,7 @@ async function overview(env: Env, url: URL): Promise<Response> {
   const lowNotifs = await env.DB.prepare("SELECT product_id, created_at, data FROM notifications WHERE kind = 'tiefstpreis' ORDER BY created_at DESC LIMIT 30").all<Record<string, unknown>>();
   return json({
     products,
-    series: Object.fromEntries(Object.entries(series).map(([pid, days]) => [pid, Object.entries(days).map(([day, d]) => [day, d.o, d.a, d.am, d.ac, d.oc, d.om])])),
+    series: Object.fromEntries(Object.entries(series).map(([pid, days]) => [pid, Object.entries(days).map(([day, d]) => [day, d.o, d.a, d.am, d.ac, d.oc, d.om, d.os === 0 ? 1 : 0, d.as === 0 ? 1 : 0])])),
     checks: Object.fromEntries((latestChecks.results ?? []).map((c) => [c.product_id, { ...c, messages: parseJsonCol(c.messages, []) }])),
     latest: latestMap,
     status,

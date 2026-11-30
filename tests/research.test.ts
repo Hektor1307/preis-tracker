@@ -100,12 +100,13 @@ describe('Exakte Produktidentifikation', () => {
     expect(r.trust.level).toBe('verdaechtig');
     expect(r.status).toBe('haendler_verdaechtig');
   });
-  it('Versandkosten unbekannt -> unvollständig berechnet', () => {
+  it('Versandkosten unbekannt -> Preis zzgl. Versand, als unvollständig gekennzeichnet', () => {
     const html = retailerPage({ name: 'TESTMARKE Ledergürtel Classic Schwarz', gtin: '4006381333931', price: '359.00', shippingDe: null });
     const r = evaluatePage(html, 'https://haendler.example/p/7', ctx());
-    expect(r.status).toBe('versand_unbekannt');
     expect(r.complete).toBe(false);
-    expect(r.total_cents).toBeNull();
+    expect(r.components?.shipping_cents).toBeNull();
+    expect(r.total_cents).toBe(35900);
+    expect(r.status_detail).toContain('zzgl. Versand');
   });
   it('Versandkosten werden addiert', () => {
     const html = retailerPage({ name: 'TESTMARKE Ledergürtel Classic Schwarz', gtin: '4006381333931', price: '359.00', shippingDe: 4.95 });

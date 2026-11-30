@@ -202,20 +202,20 @@ export async function processResult(env: Env, b: ResultPayload, opts: { isTest?:
     const c = o.components!;
     return env.DB.prepare(`INSERT INTO daily_prices (product_id, variant_id, day, series, observed_at, merchant_name, merchant_domain, offer_url, condition, condition_note,
         availability, item_cents, shipping_cents, tax_cents, duty_cents, fees_cents, total_cents, original_currency, original_total_minor, fx_rate, fx_date, fx_source,
-        verification, match_info, trust_info, run_id, is_test)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'bestaetigt', ?, ?, ?, ?)
+        verification, match_info, trust_info, run_id, is_test, shipping_known)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'bestaetigt', ?, ?, ?, ?, ?)
       ON CONFLICT(product_id, variant_id, day, series) DO UPDATE SET
         observed_at = excluded.observed_at, merchant_name = excluded.merchant_name, merchant_domain = excluded.merchant_domain, offer_url = excluded.offer_url,
         condition = excluded.condition, condition_note = excluded.condition_note, availability = excluded.availability, item_cents = excluded.item_cents,
         shipping_cents = excluded.shipping_cents, tax_cents = excluded.tax_cents, duty_cents = excluded.duty_cents, fees_cents = excluded.fees_cents,
         total_cents = excluded.total_cents, original_currency = excluded.original_currency, original_total_minor = excluded.original_total_minor,
         fx_rate = excluded.fx_rate, fx_date = excluded.fx_date, fx_source = excluded.fx_source, match_info = excluded.match_info, trust_info = excluded.trust_info,
-        run_id = excluded.run_id
+        run_id = excluded.run_id, shipping_known = excluded.shipping_known
       WHERE excluded.total_cents < daily_prices.total_cents`)
       .bind(product.id, variantId, day, series, o.checked_at || checkedIso, o.merchant_name, o.domain, o.url, o.condition, o.condition_note ?? null,
         o.availability, c.item_cents, c.shipping_cents ?? 0, c.tax_cents ?? 0, c.duty_cents ?? 0, c.fees_cents ?? 0, o.total_cents!, o.original_currency,
         o.original_total_minor ?? o.total_cents!, o.fx?.rate ?? null, o.fx?.date ?? null, o.fx?.source ?? null,
-        JSON.stringify(o.match).slice(0, 4000), JSON.stringify(o.trust).slice(0, 4000), b.run_id, isTest);
+        JSON.stringify(o.match).slice(0, 4000), JSON.stringify(o.trust).slice(0, 4000), b.run_id, isTest, c.shipping_cents === null ? 0 : 1);
   };
   const latest = (o: EvaluatedOffer, series: Series) => env.DB.prepare('INSERT INTO latest_prices (product_id, variant_id, series, observed_at, data) VALUES (?, ?, ?, ?, ?) ON CONFLICT(product_id, variant_id, series) DO UPDATE SET observed_at = excluded.observed_at, data = excluded.data')
     .bind(product.id, variantId, series, o.checked_at || checkedIso, JSON.stringify(compactOffer(o)));
@@ -257,7 +257,9 @@ export async function processResult(env: Env, b: ResultPayload, opts: { isTest?:
       if (product.notify && settings.notifications_enabled) {
         const title = `Neuer Tiefstpreis: ${product.brand ? `${product.brand} ` : ''}${product.name}`.slice(0, 120);
         const body = [
-          `Jetzt ${formatEuro(best.total_cents)} bei ${best.merchant_name} inklusive Versand und Steuern.`,
+          best.components?.shipping_cents === null
+            ? `Jetzt ${formatEuro(best.total_cents)} bei ${best.merchant_name} inklusive Steuern, zzgl. Versand (Versandkosten nicht angegeben).`
+            : `Jetzt ${formatEuro(best.total_cents)} bei ${best.merchant_name} inklusive Versand und Steuern.`,
           `Bisheriger Tiefstpreis: ${formatEuro(d.previousLow)}.`,
           `Zusätzliche Ersparnis: ${formatEuro(d.saving)}.`,
           `Artikelzustand: ${CONDITION_LABELS[best.condition]}.`,

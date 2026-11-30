@@ -158,9 +158,10 @@ describe('Gesamtpreis', () => {
     const r = computeTotal({ price_minor: 37900, currency: 'EUR', vat_included: null, shipping_minor_de: 495, merchant_country: 'IT', shipping_rule: null, duties_included: false, fx: null });
     expect(r).toMatchObject({ complete: true, total_cents: 38395, status: 'bestaetigt' });
   });
-  it('Versand unbekannt -> unvollständig', () => {
+  it('Versand unbekannt -> Preis zzgl. Versand (unvollständig, aber echter Shop-Preis)', () => {
     const r = computeTotal({ price_minor: 37900, currency: 'EUR', vat_included: null, shipping_minor_de: null, merchant_country: 'DE', shipping_rule: null, duties_included: false, fx: null });
-    expect(r).toMatchObject({ complete: false, total_cents: null, status: 'versand_unbekannt' });
+    expect(r).toMatchObject({ complete: false, total_cents: 37900, status: 'bestaetigt' });
+    expect(r.components?.shipping_cents).toBeNull();
   });
   it('Versandregel des Händlers (frei ab Betrag)', () => {
     const r = computeTotal({ price_minor: 6000, currency: 'EUR', vat_included: null, shipping_minor_de: null, merchant_country: 'DE', shipping_rule: { flat_cents: 495, free_from_cents: 5000 }, duties_included: false, fx: null });

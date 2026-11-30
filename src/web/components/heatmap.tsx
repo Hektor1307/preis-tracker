@@ -99,10 +99,11 @@ export function Heatmap({ products, days = 30, compact = false, seriesKey: initi
                     const c = heatCell(v, scales[p.id]);
                     const cond = seriesKey === 'offiziell' ? r![5] : seriesKey === 'alternativ' ? r![4] : (r![2] === v && (r![1] === null || r![2]! < r![1]!) ? r![4] : r![5]);
                     const special = cond === 'bware' || cond === 'outlet';
+                    const plusShip = (v === r![1] && r![7] === 1) || (v === r![2] && r![8] === 1);
                     return (
-                      <td class="cell" style={{ background: c.color, color: c.textColor }} title={`${p.name}, ${shortDay(d)}: ${euro(v)} – ${c.label}${special ? ` (${condLabel(cond)})` : ''}`}
+                      <td class="cell" style={{ background: c.color, color: c.textColor }} title={`${p.name}, ${shortDay(d)}: ${euro(v)}${plusShip ? ' zzgl. Versand' : ''} – ${c.label}${special ? ` (${condLabel(cond)})` : ''}`}
                         onClick={() => setSel({ p, day: d })} tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter') setSel({ p, day: d }); }}>
-                        {c.marker && <span aria-hidden="true">{c.marker} </span>}{euro(v).replace(/\s?€/, '')}{special && <sup title={condLabel(cond)}>{cond === 'bware' ? 'B' : 'O'}</sup>}
+                        {c.marker && <span aria-hidden="true">{c.marker} </span>}{euro(v).replace(/\s?€/, '')}{special && <sup title={condLabel(cond)}>{cond === 'bware' ? 'B' : 'O'}</sup>}{plusShip && <sup title="zzgl. Versand (Versandkosten nicht angegeben)">+V</sup>}
                       </td>
                     );
                   })}
@@ -112,7 +113,7 @@ export function Heatmap({ products, days = 30, compact = false, seriesKey: initi
           </tbody>
         </table>
       </div>
-      <div class="tiny" style="margin-top:6px">Farben werden für jedes Produkt einzeln aus seiner gesamten bestätigten Preishistorie berechnet. Hochgestelltes B = B-Ware, O = Outlet. Antippen für Details.</div>
+      <div class="tiny" style="margin-top:6px">Farben werden für jedes Produkt einzeln aus seiner gesamten bestätigten Preishistorie berechnet. Hochgestelltes B = B-Ware, O = Outlet, +V = zzgl. Versand (Versandkosten im Shop nicht angegeben). Antippen für Details.</div>
       {sel && <DayDialog product={sel.p} day={sel.day} onClose={() => setSel(null)} />}
     </div>
   );

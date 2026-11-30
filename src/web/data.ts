@@ -34,6 +34,14 @@ export function useOverview(archived = false) {
       .catch((e) => alive && setState((s) => ({ ...s, error: e, loading: false })));
     return () => { alive = false; };
   }, [key, tick]);
+  // Während eine Prüfung angefordert ist oder läuft, die Anzeige alle 10 Sekunden aktualisieren,
+  // damit Ergebnis und Status ohne Neuladen der Seite erscheinen.
+  const running = !!(state.data as any)?.status?.running;
+  useEffect(() => {
+    if (!running) return;
+    const t = setTimeout(() => invalidateOverview(), 10000);
+    return () => clearTimeout(t);
+  }, [running, state.data]);
   const enriched: Enriched[] = (state.data?.products ?? []).map((p) => {
     const rows = state.data!.series[p.id] ?? [];
     return { ...p, rows, stats: productStats(rows), check: state.data!.checks[p.id] };

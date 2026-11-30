@@ -8,11 +8,11 @@ export function PriceBreakdown({ r }: { r: any }) {
   return (
     <dl class="kv">
       <dt>Produktpreis</dt><dd>{euro(r.item_cents)}</dd>
-      <dt>Versand</dt><dd>{r.shipping_cents === 0 ? 'kostenlos' : euro(r.shipping_cents)}</dd>
+      <dt>Versand</dt><dd>{r.shipping_known === 0 ? 'nicht angegeben (Preis zzgl. Versand)' : r.shipping_cents === 0 ? 'kostenlos' : euro(r.shipping_cents)}</dd>
       <dt>Zusätzliche Steuern</dt><dd>{r.tax_cents ? euro(r.tax_cents) : 'im Preis enthalten'}</dd>
       {r.duty_cents ? <><dt>Zoll</dt><dd>{euro(r.duty_cents)}</dd></> : null}
       {r.fees_cents ? <><dt>Gebühren</dt><dd>{euro(r.fees_cents)}</dd></> : null}
-      <dt><strong>Gesamtpreis</strong></dt><dd><strong>{euro(r.total_cents)}</strong></dd>
+      <dt><strong>{r.shipping_known === 0 ? 'Preis zzgl. Versand' : 'Gesamtpreis'}</strong></dt><dd><strong>{euro(r.total_cents)}</strong></dd>
       {r.original_currency && r.original_currency !== 'EUR' && <><dt>Originalpreis</dt><dd>{formatMoney(r.original_total_minor, r.original_currency)} (Kurs 1 € = {r.fx_rate} {r.original_currency}, {r.fx_source}, {date(r.fx_date)})</dd></>}
     </dl>
   );

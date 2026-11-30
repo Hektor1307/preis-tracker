@@ -2,7 +2,8 @@
 import { bestOfDay } from './lows';
 
 /** Kompakte Zeile: [Tag, offiziell, alternativ, Händler alt, Zustand alt, Zustand offiziell, Händler offiziell] */
-export type SeriesRow = [string, number | null, number | null, string | null, string | null, string | null, string | null];
+// [Tag, offiziell, alternativ, Händler(alt), Zustand(alt), Zustand(off), Händler(off), offiziell zzgl. Versand (1/0), alternativ zzgl. Versand (1/0)]
+export type SeriesRow = [string, number | null, number | null, string | null, string | null, string | null, string | null, (0 | 1)?, (0 | 1)?];
 export type SeriesKey = 'best' | 'offiziell' | 'alternativ';
 
 export function valueOf(row: SeriesRow, key: SeriesKey): number | null {
