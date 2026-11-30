@@ -69,6 +69,13 @@ Alle Testprodukte heißen „TESTMARKE …“ und verwenden `*.example`-Adressen
 - Ergebnis für den YSL-Gürtel: Die offizielle Seite blockiert den Abruf. Es gab 6 Suchtreffer, aber 0 bestätigte Preise. Ein Teil der Treffer waren keine Shops (z. B. tracxn.com, tavily.com).
 - Danach geändert: Ein Lauf gilt nur noch als „Abgeschlossen“, wenn mindestens ein Shop mit echtem, bestätigtem Preis gefunden wurde. Sonst zeigt die App „Kein Preis gefunden“, und der Tag zählt nicht als erfolgreich geprüft. Außerdem werden Firmendatenbanken, Suchdienste und ähnliche Nicht-Shops aussortiert.
 
+- Zweiter Nachtrag (30.11.2026, 17:26 Uhr): Bei 12 echten Produkten wurde zunächst kein einziger Preis erkannt. Ursachen und Korrekturen:
+  - Shopify-Shops (ICRUSH, New Era) verteilen ein Produkt auf mehrere JSON-LD-Blöcke mit gleicher @id und Verweisen. Diese werden jetzt zusammengeführt, und die verlinkte Variante (?variant=) wird gewählt.
+  - Zalando gibt die Farbe nur an der Produktgruppe an. Fehlt sie an der Variante, gilt jetzt die Angabe des Produkts.
+  - Fehlen nur die Versandkosten, zählt der Artikelpreis als echter Preis und wird überall mit „zzgl. Versand“ (Heatmap: +V) gekennzeichnet.
+  - Ergebnis des nächsten echten Laufs: 3 von 12 Produkten mit echtem Preis (ICRUSH 15,90 €, Samba OG 119,95 €, New-Era-Cap 43,00 €). 2 Produkte sind in der gewählten Größe ausverkauft, eins ist in der Größe nicht erhältlich.
+  - Weiterhin ohne Preis: 5 CAINTÈ-Produkte. Der Shop liefert in seinen Produktdaten nur Dollarpreise, auch bei deutscher Shop-Adresse. Der YSL-Gürtel bleibt ebenfalls ohne Preis, weil ysl.com den Abruf blockiert.
+
 ## 3. Noch nicht getestet
 
 Diese Punkte können erst nach Ihrer Einrichtung geprüft werden. Ich melde sie erst als erledigt, wenn sie tatsächlich gelaufen sind.
