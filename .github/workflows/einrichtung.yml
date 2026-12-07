@@ -95,6 +95,8 @@ jobs:
         env:
           APP_PASSWORD: ${{ secrets.APP_PASSWORD }}
           DISPATCH_TOKEN: ${{ secrets.DISPATCH_TOKEN }}
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+          EXA_API_KEY: ${{ secrets.EXA_API_KEY }}
           APP_URL: ${{ steps.url.outputs.app_url }}
           REPO: ${{ github.repository }}
         run: |

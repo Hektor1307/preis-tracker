@@ -2,14 +2,14 @@ import { useEffect, useState } from 'preact/hooks';
 import { api } from '../api';
 import { invalidateOverview } from '../data';
 import { Dialog, ErrorBox, Loading, Seg, TrustBadge } from '../components/ui';
-import { dateTime, euro, trustLabel } from '../format';
+import { dateTime, euro, relTime, trustLabel } from '../format';
 import { download, fetchBackup, importBackup, toCsv, toXlsx, type Backup } from '../export';
 import { CONDITION_LABELS, type Condition } from '../../shared/types';
 import { parseAmountToMinor } from '../../shared/money';
 import { RunBadge, RunStatus } from './dashboard';
 
 const ALLOWED_CHOICES: Condition[] = ['neu', 'neu_reduziert', 'outlet', 'bware'];
-const TRIGGERS: Record<string, string> = { zeitplan: 'Zeitplan', zeitplan_github: 'Zeitplan (Reserve)', nachholen: 'Nachholung', manuell: 'Manuell (alle)', manuell_produkt: 'Manuell (ein Produkt)' };
+const TRIGGERS: Record<string, string> = { mac_taeglich: 'Täglich (Mac)', zeitplan: 'Zeitplan', zeitplan_github: 'Zeitplan (Reserve)', nachholen: 'Nachholung', manuell: 'Manuell (alle)', manuell_produkt: 'Manuell (ein Produkt)' };
 const PROVIDER_NAMES: Record<string, string> = { tavily: 'Tavily-Suche', exa: 'Exa-Suche', brave: 'Brave-Suche', ebay: 'eBay-Schnittstelle' };
 
 function today() { return new Date().toISOString().slice(0, 10); }
@@ -35,7 +35,8 @@ function GeneralSettings() {
     <form class="card" onSubmit={save}>
       <h2>Prüfung und Region</h2>
       <div class="fields">
-        <div class="field"><label for="ct">Tägliche Prüfzeit</label><input id="ct" type="time" value={s.check_time} onInput={(e) => set('check_time', (e.target as HTMLInputElement).value)} required /><div class="hint">Ortszeit der gewählten Zeitzone. Sommer- und Winterzeit werden automatisch berücksichtigt. Die Prüfung startet bis zu einer Stunde nach dieser Uhrzeit.</div></div>
+        <div class="field"><label for="rm">Tägliche Prüfung</label><select id="rm" value={s.run_mode} onChange={(e) => set('run_mode', (e.target as HTMLSelectElement).value)}><option value="mac">Auf meinem Mac – einmal am Tag, sobald der Mac benutzt wird</option><option value="cloud">In der Cloud – zur festen Uhrzeit</option></select><div class="hint">{s.run_mode === 'mac' ? 'Ihr Mac lädt die Händlerseiten in Chrome. Wird der Mac an einem Tag nicht benutzt, findet an diesem Tag keine Prüfung statt (kein Nachholen).' : 'Die Prüfung läuft auf GitHub-Servern. Viele große Shops blockieren diese Abrufe.'}</div></div>
+        {s.run_mode !== 'mac' && <div class="field"><label for="ct">Tägliche Prüfzeit</label><input id="ct" type="time" value={s.check_time} onInput={(e) => set('check_time', (e.target as HTMLInputElement).value)} required /><div class="hint">Ortszeit der gewählten Zeitzone. Sommer- und Winterzeit werden automatisch berücksichtigt. Die Prüfung startet bis zu einer Stunde nach dieser Uhrzeit.</div></div>}
         <div class="field"><label for="tz">Zeitzone</label><input id="tz" value={s.timezone} onInput={(e) => set('timezone', (e.target as HTMLInputElement).value)} required /><div class="hint">Standard: Europe/Berlin</div></div>
         <div class="field"><label>Währung</label><input value="Euro (EUR)" disabled /><div class="hint">Fremdwährungen werden mit dem Referenzkurs der Europäischen Zentralbank umgerechnet.</div></div>
         <div class="field"><label>Lieferland</label><input value="Deutschland" disabled /></div>
@@ -58,6 +59,42 @@ function GeneralSettings() {
       {msg && <div class={`alert ${msg.kind}`} style="margin-top:12px">{msg.text}</div>}
       <div class="row" style="margin-top:14px"><button class="primary">Speichern</button></div>
     </form>
+  );
+}
+
+// ---------------- Mac verbinden ----------------
+function MacSettings() {
+  const [status, setStatus] = useState<any>(null);
+  const [msg, setMsg] = useState<{ kind: string; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { api('/api/status').then(setStatus).catch(() => undefined); }, []);
+  const cmd = `curl -fsSL ${location.origin}/mac/installieren.sh | bash`;
+  async function makeKey() {
+    if (status?.mac?.key_created && !confirm('Es gibt bereits einen Mac-Schlüssel. Ein neuer Schlüssel macht den alten ungültig. Fortfahren?')) return;
+    setBusy(true);
+    try {
+      const r = await api('/api/mac/schluessel', { method: 'POST' });
+      download('preis-tracker-mac.json', JSON.stringify(r, null, 2), 'application/json');
+      setMsg({ kind: 'good', text: 'Die Datei „preis-tracker-mac.json“ liegt jetzt in Ihrem Ordner „Downloads“. Bitte nicht weitergeben.' });
+      setStatus({ ...status, mac: { ...(status?.mac ?? {}), key_created: new Date().toISOString() } });
+    } catch (e) { setMsg({ kind: 'bad', text: (e as Error).message }); } finally { setBusy(false); }
+  }
+  const seen = status?.mac?.last_seen;
+  return (
+    <div class="card">
+      <h2>Prüfung auf dem Mac</h2>
+      <p class="small">Viele Shops blockieren Abrufe aus Rechenzentren, zeigen ihre Seiten aber ganz normal in Chrome auf Ihrem Mac an. Ist Ihr Mac verbunden, lädt er die Händlerseiten einmal am Tag in Chrome (eigenes Profil, minimiertes Fenster) – sobald Sie den Mac benutzen. An Tagen ohne Mac-Nutzung gibt es keine Prüfung.</p>
+      <dl class="kv">
+        <dt>Mac zuletzt gemeldet</dt><dd>{seen ? relTime(seen) : 'noch nie'}</dd>
+        <dt>Mac-Schlüssel</dt><dd>{status?.mac?.key_created ? `erstellt ${dateTime(status.mac.key_created)}` : 'noch keiner'}</dd>
+      </dl>
+      <h3>Einrichtung (einmalig, auf dem Mac)</h3>
+      <ol class="small">
+        <li>Auf dem Mac hier klicken: <button class="small" type="button" disabled={busy} onClick={makeKey}>Mac-Schlüssel herunterladen</button></li>
+        <li>Das Programm „Terminal“ öffnen, diese Zeile einfügen und Eingabetaste drücken:<pre class="tiny" style="white-space:pre-wrap;user-select:all">{cmd}</pre></li>
+      </ol>
+      {msg && <div class={`alert ${msg.kind}`}>{msg.text}</div>}
+    </div>
   );
 }
 
@@ -327,7 +364,7 @@ export function SettingsPage() {
     <div>
       <div class="page-head"><h1>Einstellungen</h1></div>
       <div style="margin-bottom:14px;overflow-x:auto"><Seg label="Bereich" value={tab} onChange={setTab} options={[['allgemein', 'Allgemein'], ['push', 'Mitteilungen'], ['haendler', 'Händler'], ['daten', 'Export'], ['system', 'System & Protokoll']]} /></div>
-      {tab === 'allgemein' && <GeneralSettings />}
+      {tab === 'allgemein' && <><GeneralSettings /><MacSettings /></>}
       {tab === 'push' && <PushSettings />}
       {tab === 'haendler' && <MerchantSettings />}
       {tab === 'daten' && <DataSettings />}

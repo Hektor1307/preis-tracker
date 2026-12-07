@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Automatisierter Preis-Tracker mit Preis-Heatmap (Cloudflare Workers + D1 + GitHub Actions)",
   "scripts": {
-    "build": "vite build",
+    "build": "vite build && node scripts/build-mac.mjs",
     "dev:web": "vite",
     "dev:worker": "wrangler dev",
     "typecheck": "tsc --noEmit",
@@ -19,6 +19,7 @@
     "@cloudflare/workers-types": "^5.20261127.1",
     "@preact/preset-vite": "^2.10.2",
     "@types/node": "^22.10.0",
+    "esbuild": "^0.28.2",
     "http_ece": "^1.2.0",
     "tsx": "^4.20.0",
     "typescript": "^5.9.0",

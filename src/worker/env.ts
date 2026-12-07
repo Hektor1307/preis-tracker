@@ -19,4 +19,7 @@ export interface Env {
   APP_URL?: string;
   GITHUB_WORKFLOW?: string;
   GITHUB_REF?: string;
+  /** Suchschlüssel (optional). Werden im Mac-Modus genutzt, damit die Schlüssel nicht auf dem Mac liegen müssen. */
+  TAVILY_API_KEY?: string;
+  EXA_API_KEY?: string;
 }

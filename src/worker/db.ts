@@ -14,6 +14,8 @@ export interface Settings {
   search_budget_pct: number;
   max_new_candidates: number;
   theme: 'auto' | 'hell' | 'dunkel';
+  /** 'cloud': tägliche Prüfung zur festen Uhrzeit über GitHub; 'mac': einmal täglich, sobald der Mac benutzt wird */
+  run_mode: 'cloud' | 'mac';
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -27,6 +29,7 @@ export const DEFAULT_SETTINGS: Settings = {
   search_budget_pct: 90,
   max_new_candidates: 6,
   theme: 'auto',
+  run_mode: 'cloud',
 };
 
 export async function getSettings(env: Env): Promise<Settings> {

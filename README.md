@@ -29,6 +29,7 @@ Private Web-App, die bis zu **20 Produkte** täglich automatisch überwacht, wel
 | Datei | Inhalt |
 |---|---|
 | `DEPLOYMENT.md` | Einrichtung und Installation auf Ihren Geräten |
+| `MAC.md` | tägliche Prüfung auf Ihrem Mac in Chrome (einmal am Tag, sobald der Mac benutzt wird) |
 | `ARCHITEKTUR.md` | Aufbau, gewählte Dienste und Begründung, Grenzen |
 | `DATENQUELLEN.md` | woher Preise kommen, Abgleich, Händlerbewertung, Regeln beim Abruf |
 | `KOSTEN.md` | kostenlose Kontingente und Schutz vor Kosten |
@@ -38,7 +39,7 @@ Private Web-App, die bis zu **20 Produkte** täglich automatisch überwacht, wel
 
 ## Technik in Kürze
 
-Cloudflare Worker (Oberfläche, API, Datenbank D1, Zeitplan, Web Push) · GitHub Actions (tägliche Recherche in Node.js) · Preact + Vite · TypeScript · Vitest. Details in `ARCHITEKTUR.md`.
+Cloudflare Worker (Oberfläche, API, Datenbank D1, Zeitplan, Web Push) · GitHub Actions (tägliche Recherche in Node.js) · Preact + Vite · TypeScript · Vitest. Details in `ARCHITEKTUR.md`. Seit 12/2026 kann die tägliche Prüfung stattdessen auf Ihrem Mac in Chrome laufen (`MAC.md`).
 
 ## Hinweise
 

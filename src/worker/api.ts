@@ -8,6 +8,8 @@ import { registrableDomain } from '../shared/trust';
 import { CATEGORIES, DEFAULT_ALLOWED_CONDITIONS, type Condition } from '../shared/types';
 import { isValidHhmm, isValidTimeZone, localDay, nextScheduledRun } from '../shared/time';
 import { requestRun } from './scheduler';
+import { createMacKey } from './auth';
+import { NO_PRICE_ERROR } from './ingest';
 import { deliver } from './notify';
 import { mapAvailability } from '../shared/conditions';
 
@@ -307,7 +309,10 @@ export async function systemStatus(env: Env) {
   const lastRun = await env.DB.prepare("SELECT * FROM runs WHERE status NOT IN ('angefordert') ORDER BY requested_at DESC LIMIT 1").first<Record<string, unknown>>();
   const lastOk = await env.DB.prepare("SELECT * FROM runs WHERE status IN ('erfolgreich','teilweise') ORDER BY finished_at DESC LIMIT 1").first<Record<string, unknown>>();
   const running = await env.DB.prepare("SELECT * FROM runs WHERE status IN ('laeuft','angefordert') ORDER BY requested_at DESC LIMIT 1").first<Record<string, unknown>>();
-  const todayDone = await env.DB.prepare("SELECT id FROM runs WHERE run_day = ? AND trigger IN ('zeitplan','nachholen','zeitplan_github') AND status IN ('erfolgreich','teilweise')").bind(today).first();
+  const todayDone = await env.DB.prepare("SELECT id FROM runs WHERE run_day = ? AND trigger IN ('zeitplan','nachholen','zeitplan_github','mac_taeglich') AND (status IN ('erfolgreich','teilweise') OR (status = 'fehlgeschlagen' AND error = ?))").bind(today, NO_PRICE_ERROR).first();
+  const macRows = await env.DB.prepare("SELECT key, value FROM settings WHERE key IN ('mac_last_seen','mac_key_created')").all<{ key: string; value: string }>();
+  const macInfo: Record<string, string | null> = { mac_last_seen: null, mac_key_created: null };
+  for (const r of macRows.results ?? []) macInfo[r.key] = parseJsonCol(r.value, null);
   const recentRuns = await env.DB.prepare('SELECT id, run_day, trigger, status, requested_at, started_at, finished_at, products_total, products_ok, products_failed, products_priced, error, github_run_url, sources FROM runs ORDER BY requested_at DESC LIMIT 15').all<Record<string, unknown>>();
   const month = now.toISOString().slice(0, 7);
   const usage = await env.DB.prepare('SELECT provider, calls, errors FROM api_usage WHERE month = ?').bind(month).all<Record<string, unknown>>();
@@ -331,6 +336,8 @@ export async function systemStatus(env: Env) {
     recent_runs: (recentRuns.results ?? []).map((r) => ({ ...r, sources: parseJsonCol(r.sources, []) })),
     usage: (usage.results ?? []), quotas: { tavily: 1000, exa: 1000, brave: 1000, ebay: 150000 }, budget_pct: settings.search_budget_pct,
     missed_days: missed,
+    run_mode: settings.run_mode,
+    mac: { last_seen: macInfo.mac_last_seen, key_created: macInfo.mac_key_created },
     problems: events.results ?? [],
     config: {
       github_dispatch: !!env.GITHUB_DISPATCH_TOKEN && !!env.GITHUB_REPO,
@@ -427,6 +434,14 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
     return json(rows.results ?? []);
   }
 
+  // Mac verbinden: neuen Mac-Schlüssel erzeugen (wird als Datei heruntergeladen, nie angezeigt)
+  if (path === '/api/mac/schluessel' && m === 'POST') {
+    const key = await createMacKey(env);
+    await env.DB.prepare("INSERT INTO settings (key, value) VALUES ('mac_key_created', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(JSON.stringify(nowIso())).run();
+    await logEvent(env, 'info', 'mac', 'Neuer Mac-Schlüssel erzeugt (ein älterer Schlüssel ist damit ungültig)');
+    return json({ app_url: env.APP_URL || url.origin, key, erstellt: nowIso() });
+  }
+
   // Einstellungen
   if (path === '/api/settings' && m === 'GET') return json(await getSettings(env));
   if (path === '/api/settings' && m === 'PUT') {
@@ -442,6 +457,7 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
     if (b.search_budget_pct !== undefined) patch.search_budget_pct = Math.min(100, Math.max(10, Number(b.search_budget_pct) | 0));
     if (b.max_new_candidates !== undefined) patch.max_new_candidates = Math.min(10, Math.max(0, Number(b.max_new_candidates) | 0));
     if (b.theme !== undefined && ['auto', 'hell', 'dunkel'].includes(b.theme)) patch.theme = b.theme;
+    if (b.run_mode !== undefined && ['cloud', 'mac'].includes(b.run_mode)) patch.run_mode = b.run_mode;
     await saveSettings(env, patch);
     return json({ ...DEFAULT_SETTINGS, ...(await getSettings(env)) });
   }

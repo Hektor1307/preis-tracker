@@ -31,8 +31,11 @@ export async function dispatchWorkflow(env: Env, runId: string, productId: strin
 export async function requestRun(env: Env, trigger: 'zeitplan' | 'nachholen' | 'manuell' | 'manuell_produkt', productId: string | null): Promise<{ run_id: string; ok: boolean; detail: string }> {
   const settings = await getSettings(env);
   const runId = uid('run_');
-  await env.DB.prepare("INSERT INTO runs (id, run_day, trigger, scope_product_id, status, requested_at) VALUES (?, ?, ?, ?, 'angefordert', ?)")
-    .bind(runId, localDay(new Date(), settings.timezone), trigger, productId, nowIso()).run();
+  const runner = settings.run_mode === 'mac' ? 'mac' : 'github';
+  await env.DB.prepare("INSERT INTO runs (id, run_day, trigger, scope_product_id, status, requested_at, runner) VALUES (?, ?, ?, ?, 'angefordert', ?, ?)")
+    .bind(runId, localDay(new Date(), settings.timezone), trigger, productId, nowIso(), runner).run();
+  // Mac-Modus: Der Mac holt die Anforderung ab, sobald er sich das nächste Mal meldet (spätestens nach 15 Minuten, wenn er benutzt wird).
+  if (runner === 'mac') return { run_id: runId, ok: true, detail: 'wartet auf den Mac' };
   const d = await dispatchWorkflow(env, runId, productId, trigger);
   if (!d.ok) {
     await env.DB.prepare("UPDATE runs SET status = 'fehlgeschlagen', error = ?, finished_at = ? WHERE id = ?").bind(d.detail, nowIso(), runId).run();
@@ -44,11 +47,13 @@ export async function requestRun(env: Env, trigger: 'zeitplan' | 'nachholen' | '
 /** Markiert hängende Läufe als abgebrochen (keine Rückmeldung der Engine). */
 export async function reapStaleRuns(env: Env): Promise<number> {
   const now = Date.now();
-  const r1 = await env.DB.prepare("UPDATE runs SET status = 'abgebrochen', error = 'Lauf wurde nicht gestartet (GitHub Actions hat nicht reagiert)', finished_at = ? WHERE status = 'angefordert' AND requested_at < ?")
+  const r1 = await env.DB.prepare("UPDATE runs SET status = 'abgebrochen', error = 'Lauf wurde nicht gestartet (GitHub Actions hat nicht reagiert)', finished_at = ? WHERE status = 'angefordert' AND runner != 'mac' AND requested_at < ?")
     .bind(nowIso(), new Date(now - 40 * 60000).toISOString()).run();
+  const r0 = await env.DB.prepare("UPDATE runs SET status = 'abgebrochen', error = 'Der Mac wurde in dieser Zeit nicht benutzt – Anforderung verfallen', finished_at = ? WHERE status = 'angefordert' AND runner = 'mac' AND requested_at < ?")
+    .bind(nowIso(), new Date(now - 6 * 3600000).toISOString()).run();
   const r2 = await env.DB.prepare("UPDATE runs SET status = 'abgebrochen', error = 'Keine Rückmeldung mehr von der Recherche (Zeitüberschreitung)', finished_at = ? WHERE status = 'laeuft' AND COALESCE(heartbeat_at, started_at, requested_at) < ?")
     .bind(nowIso(), new Date(now - 45 * 60000).toISOString()).run();
-  return (r1.meta.changes ?? 0) + (r2.meta.changes ?? 0);
+  return (r0.meta.changes ?? 0) + (r1.meta.changes ?? 0) + (r2.meta.changes ?? 0);
 }
 
 export async function runScheduler(env: Env, now = new Date()): Promise<string> {
@@ -65,9 +70,11 @@ export async function runScheduler(env: Env, now = new Date()): Promise<string> 
     ]);
   }
 
+  // Mac-Modus: keine feste Uhrzeit, der Mac startet die Prüfung selbst, sobald er benutzt wird.
+  if (settings.run_mode === 'mac') return 'Prüfung erfolgt auf dem Mac';
   if (!isDue(now, settings.check_time, settings.timezone)) return 'noch nicht fällig';
   const today = localDay(now, settings.timezone);
-  const rows = await env.DB.prepare("SELECT status FROM runs WHERE run_day = ? AND trigger IN ('zeitplan','nachholen','zeitplan_github')").bind(today).all<{ status: string }>();
+  const rows = await env.DB.prepare("SELECT status FROM runs WHERE run_day = ? AND trigger IN ('zeitplan','nachholen','zeitplan_github','mac_taeglich')").bind(today).all<{ status: string }>();
   const list = rows.results ?? [];
   if (list.some((r) => r.status === 'erfolgreich' || r.status === 'teilweise')) return 'heute bereits erledigt';
   if (list.some((r) => r.status === 'laeuft' || r.status === 'angefordert')) return 'läuft bereits';

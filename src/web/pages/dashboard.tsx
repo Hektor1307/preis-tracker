@@ -13,13 +13,16 @@ export function RunStatus({ status, onRun }: { status: any; onRun?: () => void }
   return (
     <div class="card">
       <div class="row" style="margin-bottom:10px"><h2 style="margin:0">Systemstatus</h2><span class="spacer" />{onRun && <button class="small" onClick={onRun} disabled={!!running}>{running ? 'Prüfung läuft …' : 'Alle Produkte jetzt prüfen'}</button>}</div>
-      {!status.config.github_dispatch && <div class="alert warn">Die automatische Prüfung ist noch nicht vollständig eingerichtet (GitHub-Zugang fehlt). Siehe DEPLOYMENT.md, Schritt „GitHub-Token“.</div>}
-      {running && <div class="alert"><span class="spinner" /> Prüfung {running.status === 'angefordert' ? 'angefordert – startet in der Regel innerhalb von 1–2 Minuten' : `läuft seit ${relTime(running.started_at)}`}.</div>}
-      {status.missed_days.length > 0 && <div class="alert warn">An {status.missed_days.length} Tag(en) gab es keine erfolgreiche automatische Prüfung: {status.missed_days.map(date).join(', ')}. Für vergangene Tage können keine Preise nachträglich ermittelt werden.</div>}
+      {status.run_mode !== 'mac' && !status.config.github_dispatch && <div class="alert warn">Die automatische Prüfung ist noch nicht vollständig eingerichtet (GitHub-Zugang fehlt). Siehe DEPLOYMENT.md, Schritt „GitHub-Token“.</div>}
+      {running && <div class="alert"><span class="spinner" /> Prüfung {running.status === 'angefordert' ? (status.run_mode === 'mac' ? 'angefordert – startet, sobald Ihr Mac benutzt wird (höchstens 15 Minuten)' : 'angefordert – startet in der Regel innerhalb von 1–2 Minuten') : `läuft seit ${relTime(running.started_at)}`}.</div>}
+      {status.missed_days.length > 0 && (status.run_mode === 'mac'
+        ? <div class="alert">An {status.missed_days.length} Tag(en) gab es keine Prüfung (z. B. weil der Mac nicht benutzt wurde): {status.missed_days.map(date).join(', ')}.</div>
+        : <div class="alert warn">An {status.missed_days.length} Tag(en) gab es keine erfolgreiche automatische Prüfung: {status.missed_days.map(date).join(', ')}. Für vergangene Tage können keine Preise nachträglich ermittelt werden.</div>)}
       <dl class="kv">
         <dt>Letzte Prüfung</dt><dd>{last ? <>{dateTime(last.finished_at ?? last.started_at ?? last.requested_at)} · <RunBadge s={last.status} error={last.error} />{last.error && last.error !== NO_PRICE_ERROR ? <div class="tiny">{last.error}</div> : null}{last.error === NO_PRICE_ERROR ? <div class="tiny">Die Prüfung lief, aber kein Shop zeigte einen echten, bestätigten Preis (z. B. weil der Shop den Abruf blockiert).</div> : null}</> : 'noch keine'}</dd>
         <dt>Letzte mit Preis</dt><dd>{status.last_success ? dateTime(status.last_success.finished_at) : 'noch keine'}</dd>
-        <dt>Nächste geplante</dt><dd>{nextRunText(status)} (täglich {status.check_time} Uhr)</dd>
+        <dt>Nächste geplante</dt><dd>{nextRunText(status)}{status.run_mode === 'mac' ? '' : ` (täglich ${status.check_time} Uhr)`}</dd>
+        {status.run_mode === 'mac' && <><dt>Mac zuletzt gemeldet</dt><dd>{status.mac?.last_seen ? relTime(status.mac.last_seen) : 'noch nie'}</dd></>}
         {last && <><dt>Produkte</dt><dd>{last.products_priced ?? 0} mit echtem Preis, {Math.max(0, (last.products_ok ?? 0) - (last.products_priced ?? 0))} ohne Preis, {last.products_failed} mit technischem Fehler</dd></>}
       </dl>
       {okSources.length > 0 && (
@@ -33,6 +36,7 @@ export function RunStatus({ status, onRun }: { status: any; onRun?: () => void }
 
 export function nextRunText(status: any): string {
   if (status.running) return 'läuft gerade';
+  if (status.run_mode === 'mac') return status.today_done ? 'morgen, sobald Ihr Mac benutzt wird' : 'heute, sobald Ihr Mac benutzt wird';
   return new Date(status.next_run).getTime() <= new Date(status.now).getTime() + 60000 ? 'fällig – startet in Kürze' : dateTime(status.next_run);
 }
 

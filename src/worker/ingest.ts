@@ -10,9 +10,15 @@ import { sendNotification } from './notify';
 
 const STALE_MINUTES = 45;
 
-export async function handleEngine(req: Request, env: Env, path: string, ctx: ExecutionContext): Promise<Response> {
+export const NO_PRICE_ERROR = 'Kein Shop mit echtem Preis gefunden';
+const MAC_ATTEMPTS_PER_DAY = 3;
+/** Auslöser, die als „die tägliche Prüfung“ zählen */
+export const DAILY_TRIGGERS = "('zeitplan','nachholen','zeitplan_github','mac_taeglich')";
+
+export async function handleEngine(req: Request, env: Env, path: string, ctx: ExecutionContext, runner: 'github' | 'mac' = 'github'): Promise<Response> {
   switch (path) {
-    case '/api/engine/claim': return claim(req, env);
+    case '/api/engine/claim': return runner === 'mac' ? claimMac(req, env) : claim(req, env);
+    case '/api/engine/search': return search(req, env);
     case '/api/engine/heartbeat': return heartbeat(req, env);
     case '/api/engine/merchants': return merchants(req, env);
     case '/api/engine/fx': return fx(req, env);
@@ -21,6 +27,80 @@ export async function handleEngine(req: Request, env: Env, path: string, ctx: Ex
     case '/api/engine/finish': return finish(req, env);
     default: return err(404, 'Unbekannter Endpunkt');
   }
+}
+
+/**
+ * Der Mac meldet sich (alle 15 Minuten, solange er benutzt wird). Er bekommt Arbeit, wenn
+ * - eine Prüfung von Hand angefordert wurde („Jetzt prüfen“), oder
+ * - heute noch keine tägliche Prüfung stattgefunden hat.
+ * Tage, an denen der Mac nicht benutzt wird, werden NICHT nachgeholt.
+ */
+async function claimMac(req: Request, env: Env): Promise<Response> {
+  const settings = await getSettings(env);
+  const now = new Date();
+  const today = localDay(now, settings.timezone);
+  const stmts = [env.DB.prepare("INSERT INTO settings (key, value) VALUES ('mac_last_seen', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(JSON.stringify(nowIso()))];
+  if (settings.run_mode !== 'mac') {
+    // Sobald sich der Mac zum ersten Mal meldet, übernimmt er die tägliche Prüfung (keine feste Uhrzeit mehr).
+    stmts.push(env.DB.prepare("INSERT INTO settings (key, value) VALUES ('run_mode', '\"mac\"') ON CONFLICT(key) DO UPDATE SET value = excluded.value"));
+    await logEvent(env, 'info', 'zeitplan', 'Ihr Mac hat sich verbunden. Die tägliche Prüfung läuft ab jetzt auf dem Mac (einmal am Tag, sobald er benutzt wird).');
+  }
+  await env.DB.batch(stmts);
+
+  const staleBefore = new Date(now.getTime() - STALE_MINUTES * 60000).toISOString();
+  const active = await env.DB.prepare("SELECT id FROM runs WHERE status = 'laeuft' AND heartbeat_at > ?").bind(staleBefore).first();
+  if (active) return json({ skip: 'Ein anderer Prüflauf ist bereits aktiv' });
+
+  let runId: string | null = null;
+  const pending = await env.DB.prepare("SELECT id FROM runs WHERE status = 'angefordert' AND runner = 'mac' ORDER BY requested_at LIMIT 1").first<{ id: string }>();
+  if (pending) {
+    const upd = await env.DB.prepare("UPDATE runs SET status = 'laeuft', started_at = ?, heartbeat_at = ? WHERE id = ? AND status = 'angefordert'").bind(nowIso(), nowIso(), pending.id).run();
+    if (upd.meta.changes) runId = pending.id;
+  }
+  if (!runId) {
+    const rows = await env.DB.prepare(`SELECT trigger, status, error FROM runs WHERE run_day = ? AND trigger IN ${DAILY_TRIGGERS}`).bind(today).all<{ trigger: string; status: string; error: string | null }>();
+    const list = rows.results ?? [];
+    // Eine Prüfung, die durchgelaufen ist (auch „Kein Preis gefunden“), zählt als heutige Prüfung.
+    if (list.some((r) => r.status === 'erfolgreich' || r.status === 'teilweise' || (r.status === 'fehlgeschlagen' && r.error === NO_PRICE_ERROR))) return json({ skip: 'Die heutige Prüfung ist bereits erledigt' });
+    if (list.some((r) => r.status === 'laeuft' || r.status === 'angefordert')) return json({ skip: 'Die heutige Prüfung läuft bereits' });
+    if (list.filter((r) => r.trigger === 'mac_taeglich').length >= MAC_ATTEMPTS_PER_DAY) return json({ skip: `Heute bereits ${MAC_ATTEMPTS_PER_DAY} Versuche – nächster Versuch morgen` });
+    runId = uid('run_');
+    await env.DB.prepare("INSERT INTO runs (id, run_day, trigger, status, requested_at, started_at, heartbeat_at, runner) VALUES (?, ?, 'mac_taeglich', 'laeuft', ?, ?, ?, 'mac')")
+      .bind(runId, today, nowIso(), nowIso(), nowIso()).run();
+  }
+  return startRun(env, runId, null, settings);
+}
+
+/** Suche stellvertretend für den Mac ausführen (die Suchschlüssel bleiben in der Cloud). */
+async function search(req: Request, env: Env): Promise<Response> {
+  const b = await readJson<{ provider: string; query: string; country?: string; max_results?: number }>(req, 5000);
+  const query = String(b.query ?? '').slice(0, 300);
+  const max = Math.min(20, Math.max(1, Number(b.max_results) || 10));
+  if (!query) return err(400, 'Suchbegriff fehlt');
+  let res: Response;
+  if (b.provider === 'tavily' && env.TAVILY_API_KEY) {
+    res = await fetch('https://api.tavily.com/search', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.TAVILY_API_KEY}` },
+      body: JSON.stringify({ query, search_depth: 'basic', max_results: max, include_answer: false, include_raw_content: false, topic: 'general' }),
+    });
+  } else if (b.provider === 'exa' && env.EXA_API_KEY) {
+    res = await fetch('https://api.exa.ai/search', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': env.EXA_API_KEY },
+      body: JSON.stringify({ query, numResults: max, type: 'auto' }),
+    });
+  } else return err(400, 'Suchdienst nicht eingerichtet');
+  if (res.status === 429 || res.status === 432 || res.status === 433 || res.status === 402) return err(429, 'Kontingent erreicht');
+  if (!res.ok) return err(502, `Suchdienst antwortete mit HTTP ${res.status}`);
+  const data = await res.json<{ results?: { url: string; title?: string | null; content?: string; text?: string }[] }>();
+  const hits = (data.results ?? []).slice(0, max).map((r) => ({ url: String(r.url), title: String(r.title ?? ''), snippet: String(r.content ?? r.text ?? '').slice(0, 400), provider: b.provider }));
+  return json({ hits });
+}
+
+export function searchProviders(env: Env) {
+  const out: { id: string; name: string; monthly_quota: number }[] = [];
+  if (env.TAVILY_API_KEY) out.push({ id: 'tavily', name: 'Tavily', monthly_quota: 1000 });
+  if (env.EXA_API_KEY) out.push({ id: 'exa', name: 'Exa', monthly_quota: 1000 });
+  return out;
 }
 
 async function claim(req: Request, env: Env): Promise<Response> {
@@ -46,8 +126,9 @@ async function claim(req: Request, env: Env): Promise<Response> {
     // Start ohne Anforderung (GitHub-Zeitplan als Reserve oder manueller Start in GitHub)
     const scheduled = body.trigger === 'zeitplan_github';
     if (scheduled) {
+      if (settings.run_mode === 'mac') return json({ skip: 'Die tägliche Prüfung läuft auf Ihrem Mac' });
       if (!isDue(now, settings.check_time, settings.timezone)) return json({ skip: 'Die tägliche Prüfzeit ist noch nicht erreicht' });
-      const done = await env.DB.prepare("SELECT id FROM runs WHERE run_day = ? AND trigger IN ('zeitplan','nachholen','zeitplan_github') AND status IN ('erfolgreich','teilweise','laeuft','angefordert')").bind(today).first();
+      const done = await env.DB.prepare("SELECT id FROM runs WHERE run_day = ? AND trigger IN ('zeitplan','nachholen','zeitplan_github','mac_taeglich') AND status IN ('erfolgreich','teilweise','laeuft','angefordert')").bind(today).first();
       if (done) return json({ skip: 'Die heutige Prüfung wurde bereits durchgeführt oder läuft' });
     }
     runId = uid('run_');
@@ -55,8 +136,12 @@ async function claim(req: Request, env: Env): Promise<Response> {
       .bind(runId, today, scheduled ? 'zeitplan_github' : 'manuell', body.product_id ?? null, nowIso(), nowIso(), nowIso(), body.github_run_url ?? null).run();
   }
 
+  return startRun(env, runId!, body.product_id ?? null, settings);
+}
+
+async function startRun(env: Env, runId: string, productId: string | null, settings: Awaited<ReturnType<typeof getSettings>>): Promise<Response> {
   const run = await env.DB.prepare('SELECT * FROM runs WHERE id = ?').bind(runId).first<Record<string, unknown>>();
-  const scope = (run?.scope_product_id as string) ?? body.product_id ?? null;
+  const scope = (run?.scope_product_id as string) ?? productId ?? null;
   // Archivierte und pausierte Produkte werden nicht automatisch geprüft
   const prodRows = scope
     ? await env.DB.prepare("SELECT * FROM products WHERE id = ? AND status != 'archived'").bind(scope).all<Record<string, unknown>>()
@@ -85,10 +170,11 @@ async function claim(req: Request, env: Env): Promise<Response> {
   const u = await env.DB.prepare('SELECT provider, calls FROM api_usage WHERE month = ?').bind(month).all<{ provider: string; calls: number }>();
   const usage: Record<string, number> = {};
   for (const r of u.results ?? []) usage[r.provider] = r.calls;
+  const today = localDay(new Date(), settings.timezone);
   const dayIndex = Math.floor(Date.parse(`${today}T00:00:00Z`) / 86400000);
-  await logEvent(env, 'info', 'engine', `Prüflauf gestartet (${out.length} Produkte)`, { run_id: runId });
+  await logEvent(env, 'info', 'engine', `Prüflauf gestartet (${out.length} Produkte${run?.runner === 'mac' ? ', auf dem Mac' : ''})`, { run_id: runId });
   return json({
-    run_id: runId, products: out, merchants, usage, day_index: dayIndex,
+    run_id: runId, products: out, merchants, usage, day_index: dayIndex, search_providers: searchProviders(env),
     settings: { country: settings.country, postal_code: settings.postal_code, search_budget_pct: settings.search_budget_pct, max_new_candidates: settings.max_new_candidates, timezone: settings.timezone },
   });
 }
