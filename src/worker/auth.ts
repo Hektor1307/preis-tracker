@@ -39,11 +39,24 @@ export async function checkPassword(env: Env, password: string): Promise<boolean
   return timingSafeEqual(await sha256(password), await sha256(env.APP_PASSWORD));
 }
 
-export async function checkEngineToken(req: Request, env: Env): Promise<boolean> {
+/** Prüft den Zugang der Recherche-Engine: GitHub (ENGINE_TOKEN) oder der Mac (eigener Mac-Schlüssel). */
+export async function checkEngineToken(req: Request, env: Env): Promise<'github' | 'mac' | null> {
   const h = req.headers.get('authorization') ?? '';
   const t = h.startsWith('Bearer ') ? h.slice(7) : '';
-  if (!env.ENGINE_TOKEN || env.ENGINE_TOKEN.length < 24 || !t) return false;
-  return timingSafeEqual(await sha256(t), await sha256(env.ENGINE_TOKEN));
+  if (!t || t.length < 24) return null;
+  const th = await sha256(t);
+  if (env.ENGINE_TOKEN && env.ENGINE_TOKEN.length >= 24 && timingSafeEqual(th, await sha256(env.ENGINE_TOKEN))) return 'github';
+  const row = await env.DB.prepare("SELECT value FROM settings WHERE key = 'mac_key_hash'").first<{ value: string }>();
+  if (row?.value && timingSafeEqual(th, b64urlDecode(JSON.parse(row.value) as string))) return 'mac';
+  return null;
+}
+
+/** Erzeugt einen neuen Mac-Schlüssel. Ein vorher erzeugter Schlüssel wird damit ungültig. */
+export async function createMacKey(env: Env): Promise<string> {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  const key = 'mac_' + b64urlEncode(bytes);
+  await env.DB.prepare("INSERT INTO settings (key, value) VALUES ('mac_key_hash', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(JSON.stringify(b64urlEncode(await sha256(key)))).run();
+  return key;
 }
 
 /** Einfache Begrenzung von Fehlversuchen: max. 10 in 15 Minuten pro IP. */

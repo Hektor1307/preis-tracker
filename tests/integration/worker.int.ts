@@ -150,6 +150,35 @@ async function main() {
     return d3.json.product.current_variant_id !== vid && d3.json.history.length === 0;
   })());
   check('Produkt löschen', (await call(`/api/products/${pb}`, { method: 'DELETE' })).status === 200);
+
+  console.log('Prüfung auf dem Mac');
+  check('Mac ohne Schlüssel abgelehnt (401)', (await call('/api/engine/claim', { method: 'POST', auth: 'engine', token: 'mac_ungueltiger-schluessel-0123456789', body: { trigger: 'mac' } })).status === 401);
+  const mk = await call('/api/mac/schluessel', { method: 'POST' });
+  check('Mac-Schlüssel wird erzeugt', mk.status === 200 && /^mac_/.test(mk.json?.key) && !!mk.json?.app_url, mk.status);
+  const macKey = mk.json.key as string;
+  check('Einstellungen verraten den Schlüssel nicht', !JSON.stringify((await call('/api/settings')).json).includes('mac_key'));
+  // Heute gab es oben bereits einen manuellen Lauf, aber noch keine tägliche Prüfung → der Mac bekommt sie.
+  const mc = await call('/api/engine/claim', { method: 'POST', auth: 'engine', token: macKey, body: { trigger: 'mac', runner: 'mac' } });
+  check('Mac bekommt die tägliche Prüfung', !!mc.json?.run_id && Array.isArray(mc.json?.products), mc.json);
+  const st2 = (await call('/api/status')).json;
+  check('Nach der ersten Meldung läuft die Prüfung auf dem Mac', st2.run_mode === 'mac' && !!st2.mac?.last_seen, { run_mode: st2.run_mode, mac: st2.mac });
+  check('Lauf ist als Mac-Lauf markiert', st2.running?.runner === 'mac' && st2.running?.trigger === 'mac_taeglich', st2.running);
+  check('Mac-Lauf: „Kein Preis gefunden“ abschließen', (await call('/api/engine/finish', { method: 'POST', auth: 'engine', token: macKey, body: { run_id: mc.json.run_id, status: 'fehlgeschlagen', error: 'Kein Shop mit echtem Preis gefunden', sources: [], products_priced: 0 } })).status === 200);
+  const mc2 = await call('/api/engine/claim', { method: 'POST', auth: 'engine', token: macKey, body: { trigger: 'mac', runner: 'mac' } });
+  check('Höchstens eine tägliche Prüfung pro Tag', !!mc2.json?.skip, mc2.json);
+  const st3 = (await call('/api/status')).json;
+  check('Status: heutige Prüfung erledigt', st3.today_done === true, st3.today_done);
+  const sched2 = await fetch(`${BASE}/__scheduled?cron=7+*+*+*+*`);
+  check('Zeitplan startet im Mac-Modus nichts in der Cloud', sched2.ok && !(await call('/api/status')).json.running);
+  const man = await call('/api/runs', { method: 'POST' });
+  check('„Jetzt prüfen“ wartet auf den Mac', man.status === 202 && man.json?.detail === 'wartet auf den Mac', man.json);
+  const mc3 = await call('/api/engine/claim', { method: 'POST', auth: 'engine', token: macKey, body: { trigger: 'mac', runner: 'mac' } });
+  check('Mac holt die angeforderte Prüfung ab', mc3.json?.run_id === man.json?.run_id, mc3.json);
+  await call('/api/engine/finish', { method: 'POST', auth: 'engine', token: macKey, body: { run_id: mc3.json.run_id, status: 'erfolgreich', error: null, sources: [], products_priced: 1 } });
+  check('Suche ohne Suchschlüssel sauber abgelehnt', (await call('/api/engine/search', { method: 'POST', auth: 'engine', token: macKey, body: { provider: 'tavily', query: 'test' } })).status === 400);
+  const mk2 = await call('/api/mac/schluessel', { method: 'POST' });
+  check('Neuer Schlüssel macht den alten ungültig', (await call('/api/engine/claim', { method: 'POST', auth: 'engine', token: macKey, body: { trigger: 'mac' } })).status === 401 && mk2.status === 200);
+  check('GitHub-Zugang funktioniert weiterhin', (await call('/api/engine/heartbeat', { method: 'POST', auth: 'engine', body: { run_id: 'x', note: '' } })).status === 404);
 }
 
 // Oberflächentest im echten Browser (Chromium): alle Seiten laden ohne Skriptfehler, Desktop und iPhone-Größe

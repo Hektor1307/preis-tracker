@@ -12,6 +12,11 @@ import { TavilyProvider } from './search/tavily';
 import { ExaProvider } from './search/exa';
 import { BraveProvider } from './search/brave';
 import { EbayProvider } from './search/ebay';
+import { RemoteSearchProvider } from './search/remote';
+import { ChromeSession } from './browser';
+import { useBrowser } from './http';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { QuotaExceededError, type SearchProvider } from './search/types';
 import { extractProduct } from '../shared/extract';
 import { canonicalizeUrl } from '../shared/urlsafety';
@@ -55,20 +60,53 @@ async function main(): Promise<void> {
   const probeUrl = arg('probe');
   if (probeUrl) { await probe(probeUrl); return; }
 
-  const appUrl = process.env.APP_URL;
-  const token = process.env.ENGINE_TOKEN;
+  // Mac-Modus: Zugangsdaten aus der Schlüsseldatei, Seiten werden in Chrome geladen
+  const macConfig = arg('mac');
+  let appUrl = process.env.APP_URL;
+  let token = process.env.ENGINE_TOKEN;
+  if (macConfig) {
+    const cfg = JSON.parse(readFileSync(macConfig, 'utf8')) as { app_url?: string; key?: string };
+    appUrl = cfg.app_url; token = cfg.key;
+  }
   if (!appUrl || !token) throw new Error('APP_URL und ENGINE_TOKEN müssen gesetzt sein');
   const api = new WorkerApi(appUrl, token);
-  const trigger = arg('trigger') ?? 'manuell';
-  const claim: ClaimResponse = await api.claim({ run_id: arg('run-id') || undefined, trigger, product_id: arg('product-id') || undefined, github_run_url: process.env.GITHUB_RUN_URL });
+  const trigger = macConfig ? 'mac' : arg('trigger') ?? 'manuell';
+  const claim: ClaimResponse = await api.claim({ run_id: arg('run-id') || undefined, trigger, product_id: arg('product-id') || undefined, github_run_url: process.env.GITHUB_RUN_URL, runner: macConfig ? 'mac' : 'github' });
   if (claim.skip) { log(`Kein Lauf nötig: ${claim.skip}`); return; }
   const runId = claim.run_id!;
+  let chrome: ChromeSession | null = null;
+  if (macConfig) {
+    try {
+      chrome = await ChromeSession.launch(join(dirname(macConfig), 'chrome-profil'));
+      useBrowser(chrome);
+      log('Chrome geöffnet (eigenes Prüfprofil, minimiert)');
+    } catch (e) {
+      const msg = `Chrome konnte auf dem Mac nicht geöffnet werden: ${String(e instanceof Error ? e.message : e).slice(0, 200)}`;
+      log(msg);
+      await api.finish(runId, 'fehlgeschlagen', msg, [], 0).catch(() => undefined);
+      process.exitCode = 1;
+      return;
+    }
+  }
+  try {
+    await runProducts(api, claim, runId, !!macConfig);
+  } catch (e) {
+    await api.finish(runId, 'fehlgeschlagen', `Abbruch: ${String(e).slice(0, 300)}`, [], 0).catch(() => undefined);
+    throw e;
+  } finally {
+    useBrowser(null);
+    await chrome?.close();
+  }
+}
+
+async function runProducts(api: WorkerApi, claim: ClaimResponse, runId: string, macMode: boolean): Promise<void> {
   const settings = claim.settings!;
   log(`Lauf ${runId} gestartet (${claim.products!.length} Produkte)`);
   const month = new Date().toISOString().slice(0, 7);
 
   let fx: FxTable | null = null;
   const sourceReports: Record<string, SourceReport> = {};
+  if (macMode) sourceReports.mac = { id: 'mac', name: 'Chrome auf Ihrem Mac', status: 'ok', calls: 0, errors: 0, detail: 'Händlerseiten wurden auf Ihrem Mac in Chrome geladen' };
   try {
     fx = await loadEcbRates();
     await api.fx(fx.date, fx.rates, fx.source);
@@ -78,12 +116,19 @@ async function main(): Promise<void> {
     log('Wechselkurse nicht verfügbar – Fremdwährungsangebote gelten als unklar', e);
   }
 
-  const providers: ProviderState[] = [
-    new TavilyProvider(process.env.TAVILY_API_KEY),
-    new ExaProvider(process.env.EXA_API_KEY),
-    new BraveProvider(process.env.BRAVE_API_KEY),
-    new EbayProvider(process.env.EBAY_CLIENT_ID, process.env.EBAY_CLIENT_SECRET),
-  ].map((p) => {
+  const remote = new Map((claim.search_providers ?? []).map((p) => [p.id, p]));
+  const providerList: SearchProvider[] = macMode
+    ? [
+      new RemoteSearchProvider(api, 'tavily', 'Tavily', 1000, remote.has('tavily')),
+      new RemoteSearchProvider(api, 'exa', 'Exa', 1000, remote.has('exa')),
+    ]
+    : [
+      new TavilyProvider(process.env.TAVILY_API_KEY),
+      new ExaProvider(process.env.EXA_API_KEY),
+      new BraveProvider(process.env.BRAVE_API_KEY),
+      new EbayProvider(process.env.EBAY_CLIENT_ID, process.env.EBAY_CLIENT_SECRET),
+    ];
+  const providers: ProviderState[] = providerList.map((p) => {
     const used = claim.usage?.[p.id] ?? 0;
     const limit = p.monthlyQuota ? Math.floor((p.monthlyQuota * settings.search_budget_pct) / 100) : Infinity;
     const st: ProviderState = { p, used, limit, errors: 0, calls: 0, status: p.enabled() ? 'ok' : 'deaktiviert' };

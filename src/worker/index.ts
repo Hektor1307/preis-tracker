@@ -17,8 +17,9 @@ async function route(req: Request, env: Env, ctx: ExecutionContext): Promise<Res
   // Recherche-Engine (Token-geschützt)
   if (path.startsWith('/api/engine/')) {
     if (req.method !== 'POST') return err(405, 'Methode nicht erlaubt');
-    if (!(await checkEngineToken(req, env))) return err(401, 'Nicht autorisiert');
-    return handleEngine(req, env, path, ctx);
+    const runner = await checkEngineToken(req, env);
+    if (!runner) return err(401, 'Nicht autorisiert');
+    return handleEngine(req, env, path, ctx, runner);
   }
 
   // Schutz vor Cross-Site-Anfragen: zustandsändernde Aufrufe nur mit eigenem Header vom selben Ursprung

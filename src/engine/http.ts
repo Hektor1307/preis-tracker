@@ -6,6 +6,7 @@
 
 import { checkPublicUrl } from '../shared/urlsafety';
 import { isAllowedByRobots, parseRobots, type RobotsRules } from './robots';
+import type { ChromeSession } from './browser';
 
 export const USER_AGENT = 'Mozilla/5.0 (compatible; PreisTrackerBot/1.0; private Preisbeobachtung)';
 const ROBOTS_AGENT = 'PreisTrackerBot';
@@ -18,9 +19,16 @@ const robotsCache = new Map<string, Promise<RobotsRules | null>>();
 const lastHit = new Map<string, number>();
 let active = 0;
 const queue: (() => void)[] = [];
-const MAX_PARALLEL = 4;
+let MAX_PARALLEL = 4;
 const PER_HOST_DELAY_MS = 1100;
 const MAX_BYTES = 3_000_000;
+
+// Mac-Modus: Seiten werden in Chrome geladen statt per einfachem HTTP-Abruf (robots.txt wird weiterhin beachtet).
+let browser: ChromeSession | null = null;
+export function useBrowser(session: ChromeSession | null): void {
+  browser = session;
+  MAX_PARALLEL = session ? 2 : 4; // im Browser höchstens 2 Tabs gleichzeitig
+}
 
 async function acquire(): Promise<void> {
   if (active < MAX_PARALLEL) { active++; return; }
@@ -108,6 +116,7 @@ export async function politeFetch(inputUrl: string, opts: FetchOptions = {}): Pr
         return { ok: false, kind: 'robots', detail: 'Abruf laut robots.txt nicht erlaubt', url };
       }
     }
+    if (browser) return browserFetch(browser, u, timeoutMs);
     let res: Response | null = null;
     let lastErr = '';
     for (let attempt = 0; attempt <= retries; attempt++) {
@@ -143,6 +152,31 @@ export async function politeFetch(inputUrl: string, opts: FetchOptions = {}): Pr
     return { ok: true, status: res.status, url: u.toString(), body, contentType: res.headers.get('content-type') ?? '' };
   }
   return { ok: false, kind: 'error', detail: 'Zu viele Weiterleitungen', url };
+}
+
+async function browserFetch(b: ChromeSession, u: URL, timeoutMs: number): Promise<FetchOutcome> {
+  const url = u.toString();
+  let page;
+  await acquire();
+  try {
+    await politeWait(u.host);
+    page = await b.load(url, Math.max(timeoutMs, 30000));
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    return { ok: false, kind: 'unreachable', detail: `Nicht erreichbar (${msg})`, url };
+  } finally { release(); }
+  // Zielseite nach Weiterleitungen erneut prüfen (keine Seiten aus dem Heimnetz weitergeben)
+  const fin = checkPublicUrl(page.url);
+  if (!fin.ok) return { ok: false, kind: 'invalid_url', detail: `Weiterleitung auf unzulässige Adresse: ${fin.reason}`, url };
+  const st = page.status;
+  if (st === 404 || st === 410) return { ok: false, kind: 'not_found', status: st, detail: `Seite nicht gefunden (HTTP ${st})`, url };
+  if (st === 401 || st === 403 || st === 429 || st === 451) return { ok: false, kind: 'blocked', status: st, detail: `Zugriff vom Händler abgelehnt (HTTP ${st})`, url };
+  if (st >= 500) return { ok: false, kind: 'unreachable', status: st, detail: `Serverfehler beim Händler (HTTP ${st})`, url };
+  if (page.html.length > MAX_BYTES * 2) return { ok: false, kind: 'too_large', detail: 'Seite zu groß', url };
+  if (page.html.length < 20000 && BLOCK_MARKERS.test(page.html) && !/application\/ld\+json/i.test(page.html)) {
+    return { ok: false, kind: 'blocked', status: st, detail: 'Bot-Schutz/CAPTCHA erkannt – wird nicht umgangen', url };
+  }
+  return { ok: true, status: st, url: fin.url.toString(), body: page.html, contentType: 'text/html' };
 }
 
 export async function fetchJson<T>(url: string, init: RequestInit & { timeoutMs?: number } = {}): Promise<T> {
