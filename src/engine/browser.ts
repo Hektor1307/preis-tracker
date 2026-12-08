@@ -66,7 +66,7 @@ class Cdp {
   close(): void { try { this.ws.close(); } catch { /* egal */ } }
 }
 
-export interface BrowserPage { status: number; url: string; html: string }
+export interface BrowserPage { status: number; url: string; html: string; title: string; text: string }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -157,13 +157,13 @@ export class ChromeSession {
       while (!loaded && Date.now() - start < timeoutMs) await sleep(250);
       // Kurz warten, damit nachgeladene Produktdaten (JavaScript) erscheinen
       await sleep(loaded ? 2500 : 500);
-      const r = await cdp.send<{ result: { value?: { html: string; url: string } } }>('Runtime.evaluate', {
-        expression: '({ html: document.documentElement ? document.documentElement.outerHTML : "", url: location.href })',
+      const r = await cdp.send<{ result: { value?: { html: string; url: string; title: string; text: string } } }>('Runtime.evaluate', {
+        expression: '({ html: document.documentElement ? document.documentElement.outerHTML : "", url: location.href, title: document.title || "", text: document.body ? document.body.innerText.trim().slice(0, 200) : "" })',
         returnByValue: true,
       }, sessionId, 15000);
-      const v = r.result.value ?? { html: '', url };
+      const v = r.result.value ?? { html: '', url, title: '', text: '' };
       if (!loaded && v.html.length < 2000) throw new Error(`keine Antwort innerhalb von ${Math.round(timeoutMs / 1000)} Sekunden`);
-      return { status: status || 200, url: v.url || url, html: v.html };
+      return { status: status || 200, url: v.url || url, html: v.html, title: v.title, text: v.text };
     } finally {
       for (const o of off) o();
       await cdp.send('Target.closeTarget', { targetId }).catch(() => undefined);

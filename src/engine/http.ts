@@ -101,7 +101,28 @@ const BLOCK_MARKERS = /captcha|cf-chl|challenge-platform|access denied|zugriff v
 
 export interface FetchOptions { timeoutMs?: number; accept?: string; retries?: number; skipRobots?: boolean }
 
+/** Hat die Seite maschinenlesbare Produktdaten? (grobe Vorprüfung) */
+export function hasStructuredData(body: string): boolean {
+  return /application\/ld\+json|itemprop=["']?(price|offers)|property=["']?(og:price|product:price)/i.test(body);
+}
+
+/**
+ * Seitenabruf. Im Mac-Modus zuerst der einfache Abruf (jetzt von Ihrem Heimanschluss aus); nur wenn der
+ * keine Produktdaten liefert oder abgelehnt wird, wird die Seite zusätzlich in Chrome geladen.
+ */
 export async function politeFetch(inputUrl: string, opts: FetchOptions = {}): Promise<FetchOutcome> {
+  const plain = await httpFetch(inputUrl, opts);
+  if (!browser) return plain;
+  if (plain.ok && hasStructuredData(plain.body)) return plain;
+  if (!plain.ok && (plain.kind === 'robots' || plain.kind === 'invalid_url' || plain.kind === 'not_found' || plain.kind === 'too_large')) return plain;
+  const chk = checkPublicUrl(plain.ok ? plain.url : inputUrl);
+  if (!chk.ok) return plain;
+  const viaChrome = await browserFetch(browser, chk.url, opts.timeoutMs ?? 20000);
+  if (viaChrome.ok) return viaChrome;
+  return plain.ok ? plain : viaChrome;
+}
+
+async function httpFetch(inputUrl: string, opts: FetchOptions = {}): Promise<FetchOutcome> {
   const timeoutMs = opts.timeoutMs ?? 20000;
   const accept = opts.accept ?? 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5';
   const retries = opts.retries ?? 2;
@@ -116,7 +137,6 @@ export async function politeFetch(inputUrl: string, opts: FetchOptions = {}): Pr
         return { ok: false, kind: 'robots', detail: 'Abruf laut robots.txt nicht erlaubt', url };
       }
     }
-    if (browser) return browserFetch(browser, u, timeoutMs);
     let res: Response | null = null;
     let lastErr = '';
     for (let attempt = 0; attempt <= retries; attempt++) {
@@ -175,6 +195,10 @@ async function browserFetch(b: ChromeSession, u: URL, timeoutMs: number): Promis
   if (page.html.length > MAX_BYTES * 2) return { ok: false, kind: 'too_large', detail: 'Seite zu groß', url };
   if (page.html.length < 20000 && BLOCK_MARKERS.test(page.html) && !/application\/ld\+json/i.test(page.html)) {
     return { ok: false, kind: 'blocked', status: st, detail: 'Bot-Schutz/CAPTCHA erkannt – wird nicht umgangen', url };
+  }
+  // Leere Zwischenseite (kein Titel, kein Text): typisch für Bot-Schutz, der automatisch gesteuertes Chrome erkennt
+  if (page.html.length < 8000 && !page.title && !page.text) {
+    return { ok: false, kind: 'blocked', status: st, detail: 'Shop zeigt in Chrome nur eine leere Schutzseite – wird nicht umgangen', url };
   }
   return { ok: true, status: st, url: fin.url.toString(), body: page.html, contentType: 'text/html' };
 }
