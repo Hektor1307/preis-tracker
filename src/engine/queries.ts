@@ -29,6 +29,19 @@ export function pickQuery(queries: string[], dayIndex: number, providerIndex: nu
   return dayIndex % 2 === 0 && providerIndex === 0 ? queries[0] : queries[idx];
 }
 
+/**
+ * Händlerkennung ohne Länderendung: zalando.de, fr.zalando.be und zalando.at gelten als derselbe Händler „zalando“.
+ * Erwartet die registrierbare Domain (z. B. „zalando.co.uk“).
+ */
+export function merchantKey(registrable: string): string {
+  return registrable.toLowerCase().split('.')[0].replace(/^www\d*$/, '');
+}
+
+/** Klingt die Domain wie der Hersteller, ist aber nicht dessen Shop (z. B. „wearcainte.shop“ zu „cainte“)? */
+export function isLookalike(key: string, officialKey: string): boolean {
+  return officialKey.length >= 4 && key !== officialKey && key.includes(officialKey);
+}
+
 const NON_SHOP_DOMAINS = /(^|\.)(wikipedia\.org|youtube\.com|reddit\.com|pinterest\.[a-z.]+|instagram\.com|facebook\.com|tiktok\.com|x\.com|twitter\.com|idealo\.[a-z.]+|geizhals\.[a-z.]+|billiger\.de|guenstiger\.de|preis\.de|google\.[a-z.]+|bing\.com|duckduckgo\.com|chip\.de|computerbild\.de|heise\.de|vogue\.[a-z.]+|gq-magazin\.de|stern\.de|spiegel\.de|t-online\.de|medium\.com|quora\.com|trustpilot\.com|lyst\.[a-z.]+|stylight\.[a-z.]+|shopstyle\.[a-z.]+|tavily\.com|exa\.ai|tracxn\.com|crunchbase\.com|linkedin\.com|glassdoor\.[a-z.]+|kununu\.com|zoominfo\.com|dnb\.com|owler\.com|pitchbook\.com|cbinsights\.com|similarweb\.com|statista\.com|bloomberg\.com|reuters\.com|forbes\.com|businessinsider\.[a-z.]+|northdata\.[a-z.]+|wikidata\.org|fandom\.com|threads\.net|tumblr\.com|vk\.com|weibo\.com)$/i;
 
 export function isLikelyShopUrl(url: string): boolean {
