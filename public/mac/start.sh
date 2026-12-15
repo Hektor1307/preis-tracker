@@ -36,8 +36,8 @@ if [ ! -f "$AGENT" ] || [ -n "$(find "$AGENT" -mmin +1200 2>/dev/null)" ]; then
   if /usr/bin/curl -fsS --max-time 90 -o "$AGENT.neu" "$APP_URL/mac/agent.mjs" 2>>"$LOG" && head -c 200 "$AGENT.neu" | grep -q 'preis-tracker-mac-agent'; then
     mv "$AGENT.neu" "$AGENT"
   else
+    # Ohne Netz: alte Version behalten, aber NICHT als aktuell markieren – beim nächsten Aufruf erneut versuchen
     rm -f "$AGENT.neu"
-    [ -f "$AGENT" ] && touch "$AGENT"
   fi
 fi
 [ -f "$AGENT" ] || { log "Prüfprogramm konnte nicht geladen werden (keine Internetverbindung?)."; exit 0; }
