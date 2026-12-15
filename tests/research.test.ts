@@ -155,3 +155,18 @@ describe('Händlerbewertung', () => {
     expect(a).toMatchObject({ company_id_found: true, address_found: true, email_found: true, phone_found: true, company_name: 'Musterhandel GmbH' });
   });
 });
+
+import { isLookalike, merchantKey } from '../src/engine/queries';
+describe('verschiedene Händler', () => {
+  it('Länderableger zählen als derselbe Händler', () => {
+    expect(merchantKey('zalando.de')).toBe('zalando');
+    expect(merchantKey('zalando.co.uk')).toBe('zalando');
+    expect(merchantKey('icrush.de')).toBe('icrush');
+  });
+  it('ähnlich klingende Kopie-Domains werden erkannt', () => {
+    expect(isLookalike('wearcainte', 'cainte')).toBe(true);
+    expect(isLookalike('cainteprime', 'cainte')).toBe(true);
+    expect(isLookalike('cainte', 'cainte')).toBe(false);
+    expect(isLookalike('farfetch', 'ysl')).toBe(false);
+  });
+});

@@ -6,7 +6,7 @@ import { politeFetch } from './http';
 import { loadEcbRates, type FxTable } from './fx';
 import { blankOffer, evaluatePage, fetchFailureStatus, type EvalContext, type MerchantInfo } from './evaluate';
 import { isMarketplace, profileMerchant } from './merchant';
-import { buildQueries, isLikelyShopUrl, pickQuery, runOutcome } from './queries';
+import { buildQueries, isLikelyShopUrl, isLookalike, merchantKey, pickQuery, runOutcome } from './queries';
 import { WorkerApi, type ClaimResponse, type ProductResultPayload, type SourceReport } from './api';
 import { TavilyProvider } from './search/tavily';
 import { ExaProvider } from './search/exa';
@@ -28,6 +28,9 @@ function arg(name: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);
   return i >= 0 ? process.argv[i + 1] : undefined;
 }
+
+/** Suchanfragen pro Produkt und Tag je Suchdienst (Tavily: 12 Produkte × 2 × 30 Tage ≈ 720 von 1.000 Gratis-Suchen) */
+const SEARCHES_PER_PRODUCT = 2;
 
 const log = (...a: unknown[]) => console.log(new Date().toISOString(), ...a);
 
@@ -210,14 +213,26 @@ async function runProducts(api: WorkerApi, claim: ClaimResponse, runId: string, 
       for (const k of known_offers) addCand(k.url, k.source === 'manuell' ? 'manuell' : 'bekannt', k.confirmed_by_user);
       const knownCount = candidates.length;
 
+      // Neue Plätze nur für ANDERE Händler: höchstens eine Seite pro Händler (Länderableger zählen als derselbe),
+      // keine weiteren Seiten des Herstellers und keine ähnlich klingenden Kopie-Domains.
+      const keyOf = (u: string) => { try { return merchantKey(registrableDomain(new URL(u).hostname)); } catch { return ''; } };
+      const officialKey = keyOf(offUrl);
+      const merchantKeys = new Set<string>([officialKey, ...candidates.map((c) => keyOf(c.url))]);
+      const skippedLookalikes = new Set<string>();
       const queries = buildQueries(product, variant);
+      const usedQueries = new Set<string>();
       let searchComplete = true;
       let newFound = 0;
       let pi = 0;
       for (const st of providers) {
         if (st.status === 'deaktiviert') continue;
-        if (st.used >= st.limit) { st.status = 'limit'; st.detail = st.detail ?? 'Monatskontingent erreicht'; searchComplete = false; continue; }
-        const q = pickQuery(queries, dayIndex, pi++);
+        // Bis zu zwei unterschiedliche Suchanfragen pro Produkt und Tag, solange noch Plätze für neue Händler frei sind
+        for (let round = 0; round < SEARCHES_PER_PRODUCT && newFound < settings.max_new_candidates; round++) {
+        if (st.used >= st.limit) { st.status = 'limit'; st.detail = st.detail ?? 'Monatskontingent erreicht'; searchComplete = false; break; }
+        let q = pickQuery(queries, dayIndex, pi++);
+        if (usedQueries.has(q)) q = queries.find((x) => !usedQueries.has(x)) ?? '';
+        if (!q) break;
+        usedQueries.add(q);
         try {
           st.used++; st.calls++;
           const hits = await st.p.search(q, { country: settings.country, maxResults: 10 });
@@ -225,19 +240,25 @@ async function runProducts(api: WorkerApi, claim: ClaimResponse, runId: string, 
           for (const h of hits) {
             if (newFound >= settings.max_new_candidates) break;
             if (!isLikelyShopUrl(h.url)) continue;
+            const key = keyOf(h.url);
+            if (!key || merchantKeys.has(key)) continue;
+            if (isLookalike(key, officialKey)) { skippedLookalikes.add(registrableDomain(new URL(h.url).hostname)); continue; }
             const before = candidates.length;
             addCand(h.url, `suche:${st.p.id}`);
-            if (candidates.length > before) { newFound++; added++; }
+            if (candidates.length > before) { newFound++; added++; merchantKeys.add(key); }
           }
-          sources.push({ id: st.p.id, name: st.p.name, status: 'ok', calls: 1, errors: 0, detail: `„${q}“: ${hits.length} Ergebnisse, ${added} neue Kandidaten` });
+          sources.push({ id: st.p.id, name: st.p.name, status: 'ok', calls: 1, errors: 0, detail: `„${q}“: ${hits.length} Ergebnisse, ${added} neue Händler` });
         } catch (e) {
           st.errors++;
           searchComplete = false;
           if (e instanceof QuotaExceededError) { st.status = 'limit'; st.detail = e.message; st.used = st.limit; }
           else { st.status = 'fehler'; st.detail = String(e).slice(0, 200); }
           sources.push({ id: st.p.id, name: st.p.name, status: st.status, calls: 1, errors: 1, detail: st.detail });
+          break;
+        }
         }
       }
+      if (skippedLookalikes.size) messages.push(`Übersprungen (ähnlich klingende Domain, möglicher Kopie-Shop): ${[...skippedLookalikes].join(', ')}`);
       if (!providers.some((s) => s.p.enabled())) { searchComplete = false; messages.push('Kein Suchdienst eingerichtet – nur bekannte Händler und Ihre Links wurden geprüft'); }
 
       // C. Jede Fundstelle direkt auf der Händlerseite prüfen
@@ -254,6 +275,9 @@ async function runProducts(api: WorkerApi, claim: ClaimResponse, runId: string, 
         offers.push(ev);
         knownUpdates.push({ url: c.url, domain: registrableDomain(host), source: c.source, status: ev.status, score: ev.match.score });
       }));
+      const checkedMerchants = new Set([officialKey, ...offers.map((o) => keyOf(o.url))].filter(Boolean));
+      const pricedMerchants = new Set([official, ...offers].filter((o) => o && o.status === 'bestaetigt' && o.total_cents).map((o) => keyOf(o!.url)));
+      messages.unshift(`${checkedMerchants.size} verschiedene Händler geprüft (${[...checkedMerchants].join(', ')}), davon ${pricedMerchants.size} mit bestätigtem Preis`);
       if (verifyErrors > 0) messages.push(`${verifyErrors} Händlerseite(n) nicht erreichbar oder blockiert`);
       if (verifyErrors > 0 && verifyErrors === candidates.length) searchComplete = false;
 
