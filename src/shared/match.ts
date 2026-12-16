@@ -70,10 +70,10 @@ export function scoreMatch(target: MatchTarget, cand: MatchCandidate): MatchResu
   }
 
   // 2. Marke
-  const tBrand = normText(target.brand);
-  const cBrand = normText(cand.brand);
+  const tBrand = canonicalBrand(normText(target.brand));
+  const cBrand = canonicalBrand(normText(cand.brand));
   if (tBrand) {
-    const brandInTitle = contains(candTitle, tBrand) || tBrand.split(' ').every((t) => contains(candTitle, t));
+    const brandInTitle = brandAliases(tBrand).some((b) => contains(candTitle, b) || b.split(' ').every((t) => contains(candTitle, t)));
     if (cBrand && cBrand !== tBrand && !cBrand.includes(tBrand) && !tBrand.includes(cBrand)) return reject(`Andere Marke („${cand.brand}“)`);
     if (cBrand || brandInTitle) { score += 10; reasons.push({ points: 10, text: 'Marke stimmt überein' }); }
     else { reasons.push({ points: 0, text: 'Marke auf der Seite nicht angegeben' }); }
@@ -146,6 +146,7 @@ export function scoreMatch(target: MatchTarget, cand: MatchCandidate): MatchResu
     const tCode = normId(want.color_code);
     const cCodeHit = tCode ? `${(cand.color ?? '').toUpperCase()} ${(cand.title ?? '').toUpperCase()} ${(cand.url ?? '').toUpperCase()}`.replace(/[^A-Z0-9 ]/g, '').includes(tCode) : false;
     if (cCodeHit) { score += 10; reasons.push({ points: 10, text: 'Farbcode stimmt überein' }); }
+    else if (cand.color && want.color && sameColorName(cand.color, want.color)) { score += 10; reasons.push({ points: 10, text: 'Farbe stimmt überein' }); }
     else if (cand.color && tg && cg && cg !== tg) return reject(`Andere Farbe („${cand.color}“)`);
     else if (cand.color && normText(cand.color) === normText(want.color)) { score += 10; reasons.push({ points: 10, text: 'Farbe stimmt überein' }); }
     else if (cg && tg && cg === tg) { score += 8; reasons.push({ points: 8, text: 'Farbe stimmt überein (Farbgruppe)' }); }
@@ -181,4 +182,35 @@ export function scoreMatch(target: MatchTarget, cand: MatchCandidate): MatchResu
     reasons.push({ points: 0, text: !strongId ? 'Keine übereinstimmende Produktkennung (GTIN/Artikelnummer) – nur unbestätigter Treffer' : 'Variante nicht bestätigt – nur unbestätigter Treffer' });
   }
   return { score, level, reasons };
+}
+
+/**
+ * Marken, die unter mehreren Namen verkauft werden. Händler schreiben z. B. „Saint Laurent“,
+ * während die Marke als „YSL“ oder „Yves Saint Laurent“ angelegt ist.
+ */
+const BRAND_ALIASES: string[][] = [
+  ['saint laurent', 'yves saint laurent', 'ysl', 'saint laurent paris'],
+  ['ralph lauren', 'polo ralph lauren', 'lauren ralph lauren', 'polo by ralph lauren', 'rlx ralph lauren'],
+  ['adidas', 'adidas originals', 'adidas performance', 'adidas sportswear'],
+  ['new balance', 'nb'],
+  ['new era', 'new era cap'],
+];
+
+export function canonicalBrand(b: string): string {
+  if (!b) return b;
+  // ohne Leerzeichen vergleichen: „SaintLaurent“ = „Saint Laurent“
+  const flat = b.replace(/ /g, '');
+  const hit = BRAND_ALIASES.find((list) => list.some((x) => x.replace(/ /g, '') === flat));
+  return hit ? hit[0] : b;
+}
+
+export function brandAliases(canon: string): string[] {
+  return BRAND_ALIASES.find((list) => list[0] === canon) ?? [canon];
+}
+
+/** Gleicher Farbname, auch wenn ein Händler mehr Farben nennt (z. B. „classic stone/offwhite“ zu „Classic Stone“). */
+function sameColorName(a: string, b: string): boolean {
+  const x = normText(a); const y = normText(b);
+  if (!x || !y) return false;
+  return x === y || (y.length >= 4 && ` ${x} `.includes(` ${y} `)) || (x.length >= 4 && ` ${y} `.includes(` ${x} `));
 }
