@@ -170,3 +170,22 @@ describe('verschiedene Händler', () => {
     expect(isLookalike('farfetch', 'ysl')).toBe(false);
   });
 });
+
+describe('Markennamen und Farbnamen bei anderen Händlern', () => {
+  const v = { size: null, color: null, color_code: null, material: null, fit: null, gtin: null, mpn: null };
+  it('„SAINT LAURENT“ beim Händler ist dieselbe Marke wie „SaintLaurent“', () => {
+    const t: MatchTarget = { brand: 'SaintLaurent', name: 'Cassandre Vadim Gürtel aus Glattleder', model: null, mpn: '864585BOO0E1000', sku: null, gtin: null, alt_names: [], variant: v };
+    const r = scoreMatch(t, { title: 'Cassandre Vadim Gürtel aus schwarzem Glattleder', brand: 'SAINT LAURENT', gtin: null, mpn: '864585BOO0E1000', sku: null, color: null, size: null, material: null });
+    expect(r.level).not.toBe('kein_treffer');
+  });
+  it('„Polo Ralph Lauren“ ist dieselbe Marke wie „Ralph Lauren“, „classic stone/offwhite“ passt zu „Classic Stone“', () => {
+    const t: MatchTarget = { brand: 'Ralph Lauren', name: 'Bedford Stretch Straight Fit Chino Pant', model: null, mpn: null, sku: null, gtin: null, alt_names: [], variant: { ...v, color: 'Classic Stone' } };
+    const r = scoreMatch(t, { title: 'Bedford Stretch Straight Fit Chino Pant', brand: 'Polo Ralph Lauren', gtin: null, mpn: null, sku: null, color: 'classic stone/offwhite', size: null, material: null });
+    expect(r.reasons.map((x) => x.text)).toContain('Farbe stimmt überein');
+    expect(r.reasons.map((x) => x.text)).toContain('Marke stimmt überein');
+  });
+  it('eine wirklich andere Marke wird weiterhin ausgeschlossen', () => {
+    const t: MatchTarget = { brand: 'YSL', name: 'Gürtel', model: null, mpn: null, sku: null, gtin: null, alt_names: [], variant: v };
+    expect(scoreMatch(t, { title: 'Gürtel', brand: 'Gucci', gtin: null, mpn: null, sku: null, color: null, size: null, material: null }).level).toBe('kein_treffer');
+  });
+});
