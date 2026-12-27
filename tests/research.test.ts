@@ -228,3 +228,38 @@ describe('Google-Shopping-Händlerlinks', () => {
     expect(merchantLink(undefined)).toBeNull();
   });
 });
+
+import { materialGroup, sizeInSku } from '../src/shared/normalize';
+import { selectVariantOffer } from '../src/engine/evaluate';
+describe('Größe aus Artikelnummer, Materialgruppen', () => {
+  it('erkennt die Größe als eigenen Teil der Artikelnummer', () => {
+    expect(sizeInSku('GTT-864585BOO0E1000-85_cm', '85')).toBe(true);
+    expect(sizeInSku('864585BOO0E.1000.95', '85')).toBeNull();
+    expect(sizeInSku('10087_DAN-864585BOO0E1000-85', '85 cm')).toBe(true);
+    expect(sizeInSku('85-ABC', '85')).toBeNull(); // erster Teil ist die Artikelnummer selbst
+    expect(sizeInSku('ABC-M', 'M')).toBeNull();
+  });
+  it('Glattleder und calfskin leather sind dasselbe Material', () => {
+    expect(materialGroup('Glattleder')).toBe('leder');
+    expect(materialGroup('100% calfskin leather (Bos Taurus)')).toBe('leder');
+    expect(materialGroup('Baumwolle')).not.toBe('leder');
+  });
+  it('wählt bei Shopify-Varianten ohne Größenfeld die Variante mit der Größe in der Artikelnummer', () => {
+    const off = (p: number, sku: string) => ({ price_minor: p, currency: 'EUR', regular_price_minor: null, availability_raw: 'InStock', condition_raw: null, seller: null, url: null, shipping: [], vat_included: null, price_type_raw: null, eligible_region: [], sku, gtin: null, size: null, color: null });
+    const v = (sku: string, p: number) => ({ name: null, sku, mpn: null, gtin: null, color: null, size: null, material: null, url: null, offers: [off(p, sku)] });
+    const ex: any = { variants: [v('864585BOO0E.1000.80', 50000), v('864585BOO0E.1000.85', 51000), v('864585BOO0E.1000.95', 52000)], offers: [], size: null, color: null };
+    const sel = selectVariantOffer(ex, { size: '85', color: 'schwarz', color_code: null, gtin: null, mpn: null } as any);
+    expect(sel.variantConfirmed).toBe(true);
+    expect(sel.offer?.price_minor).toBe(51000);
+  });
+});
+
+describe('YSL-Gürtel bei wananluxury (echter Fall vom 27.12.)', () => {
+  it('gilt als sicherer Treffer: gleiche Artikelnummer, Leder, Größe 85 in der Variante', () => {
+    const t: MatchTarget = { brand: 'SaintLaurent', name: 'CASSANDRE VADIM GÜRTEL AUS GLATTLEDER', model: null, mpn: '864585BOO0E1000', sku: null, gtin: null, alt_names: [],
+      variant: { size: '85', color: 'schwarz', color_code: null, material: 'Glattleder', fit: null, gtin: null, mpn: null } };
+    const r = scoreMatch(t, { title: 'Cassandre Vadim Belts Black', brand: 'Saint Laurent', gtin: null, mpn: '864585BOO0E1000', sku: 'GTT-864585BOO0E1000-85_cm', color: 'Black', size: null, material: '100% calfskin leather (Bos Taurus)' });
+    expect(r.hard_reject).toBeUndefined();
+    expect(r.level).toBe('sicher');
+  });
+});
