@@ -67,7 +67,7 @@ export async function profileMerchant(host: string): Promise<MerchantProfile> {
   let name: string | null = CURATED_MERCHANTS[domain]?.name ?? null;
   let country: string | null = CURATED_MERCHANTS[domain]?.country ?? null;
 
-  const home = await politeFetch(origin + '/');
+  const home = await politeFetch(origin + '/', { chrome: 'nur_bei_fehler' });
   let homeHtml = '';
   if (home.ok) {
     homeHtml = home.body;
@@ -84,7 +84,7 @@ export async function profileMerchant(host: string): Promise<MerchantProfile> {
   if (imprintLinks.length === 0) imprintLinks = [`${origin}/impressum`, `${origin}/imprint`];
   let imprintText = '';
   for (const l of imprintLinks.slice(0, 2)) {
-    const r = await politeFetch(l);
+    const r = await politeFetch(l, { chrome: 'nur_bei_fehler' });
     if (r.ok) { imprintText = htmlToText(r.body); signals.imprint_found = /impressum|imprint|legal notice|angaben gem|anbieterkennzeichnung|mentions l|company|unternehmen/i.test(imprintText); if (signals.imprint_found) break; }
   }
   const combined = `${imprintText} ${homeText.slice(-20000)}`;
