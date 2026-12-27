@@ -4,7 +4,7 @@
 // keine CAPTCHA-Lösung, keine Proxys. Erkennt ein Shop eine Sperrseite, wird das als „blockiert“ gemeldet.
 // Steuerung über das Chrome DevTools Protocol (eingebaut in Chrome) ohne zusätzliche Programme.
 
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -80,6 +80,28 @@ export function findChrome(): string | null {
   return candidates.find((c) => existsSync(c)) ?? null;
 }
 
+/** Beendet Chrome-Prozesse, die mit genau diesem Profilordner laufen. Liefert true, wenn welche gefunden wurden. */
+export function killProfileChrome(profileDir: string): boolean {
+  if (process.platform === 'win32') return false;
+  let out = '';
+  try { out = execFileSync('/bin/ps', ['-axww', '-o', 'pid=,command='], { encoding: 'utf8' }); } catch { return false; }
+  const flag = `--user-data-dir=${profileDir}`;
+  let found = false;
+  for (const line of out.split('\n')) {
+    const m = /^\s*(\d+)\s+(.*)$/.exec(line);
+    if (!m) continue;
+    const cmd = m[2];
+    const i = cmd.indexOf(flag);
+    if (i < 0) continue;
+    const next = cmd.charAt(i + flag.length);
+    if (next !== '' && next !== ' ') continue; // nur exakt dieser Ordner
+    const pid = Number(m[1]);
+    if (pid === process.pid) continue;
+    try { process.kill(pid, 'SIGTERM'); found = true; } catch { /* schon beendet */ }
+  }
+  return found;
+}
+
 export class ChromeSession {
   private cdp: Cdp | null = null;
   private constructor() {}
@@ -90,6 +112,10 @@ export class ChromeSession {
     if (!chrome) throw new Error('Google Chrome wurde nicht gefunden (erwartet unter /Programme/Google Chrome)');
     mkdirSync(profileDir, { recursive: true });
     const portFile = join(profileDir, 'DevToolsActivePort');
+    // Ein übrig gebliebenes Prüf-Chrome (z. B. nach einem abgebrochenen Lauf) würde den Start blockieren:
+    // `open -n` übergibt dann an diese Instanz und es entsteht keine neue Verbindung. Deshalb vorher beenden.
+    // Betrifft nur Chrome mit genau diesem Prüfprofil, nie Ihr normales Chrome.
+    if (killProfileChrome(profileDir)) await sleep(1500);
     rmSync(portFile, { force: true });
     const args = [
       `--user-data-dir=${profileDir}`,
@@ -116,7 +142,10 @@ export class ChromeSession {
         if (port && path) wsUrl = `ws://127.0.0.1:${port}${path}`;
       }
     }
-    if (!wsUrl) throw new Error('Chrome konnte nicht gestartet werden (keine Rückmeldung nach 30 Sekunden)');
+    if (!wsUrl) {
+      killProfileChrome(profileDir);
+      throw new Error('Chrome konnte nicht gestartet werden (keine Rückmeldung nach 30 Sekunden)');
+    }
     const s = new ChromeSession();
     s.cdp = await Cdp.connect(wsUrl);
     // Fenster minimieren, damit es bei der Arbeit nicht stört (die Seiten laden trotzdem normal)
