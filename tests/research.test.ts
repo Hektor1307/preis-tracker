@@ -189,3 +189,32 @@ describe('Markennamen und Farbnamen bei anderen Händlern', () => {
     expect(scoreMatch(t, { title: 'Gürtel', brand: 'Gucci', gtin: null, mpn: null, sku: null, color: null, size: null, material: null }).level).toBe('kein_treffer');
   });
 });
+
+import { paceLimit } from '../src/engine/queries';
+describe('Kontingent-Takt für die Nachsuche', () => {
+  it('erlaubt bis heute nur den anteiligen Verbrauch', () => {
+    expect(paceLimit(1000, new Date(2026, 11, 1))).toBe(32);
+    expect(paceLimit(1000, new Date(2026, 11, 27))).toBe(870);
+    expect(paceLimit(1000, new Date(2026, 11, 31))).toBe(1000);
+  });
+});
+
+import { isStylightArticle, parseStylightArticle } from '../src/engine/stylight';
+describe('Stylight als Händlerquelle', () => {
+  it('erkennt nur erlaubte Artikelseiten', () => {
+    expect(isStylightArticle('https://www.stylight.de/Artikel/polo-ralph-lauren/slim-fit-bedford-hose--004825c7/')).toBe(true);
+    expect(isStylightArticle('https://www.stylight.de/go/42129588/')).toBe(false);
+    expect(isStylightArticle('https://www.stylight.de/Artikel/x/y/?page=2')).toBe(false);
+  });
+  it('liest Händler aus dem JSON-LD, je Händler den niedrigsten Preis', () => {
+    const ld = { '@context': 'https://schema.org', '@type': 'Product', name: 'Klassische Chino', offers: { '@type': 'AggregateOffer', lowPrice: 140, offers: [
+      { '@type': 'Offer', price: 153, priceCurrency: 'EUR', seller: { '@type': 'Organization', name: 'Farfetch' } },
+      { '@type': 'Offer', price: 140, priceCurrency: 'EUR', seller: { '@type': 'Organization', name: 'Farfetch' } },
+      { '@type': 'Offer', price: 182.5, priceCurrency: 'EUR', seller: { '@type': 'Organization', name: 'Miinto' } },
+    ] } };
+    const html = `<script type="application/ld+json">{"@type":"Organization","name":"Stylight"}</script><script type="application/ld+json">${JSON.stringify(ld)}</script>`;
+    const r = parseStylightArticle(html)!;
+    expect(r.name).toBe('Klassische Chino');
+    expect(r.sellers).toEqual([{ name: 'Farfetch', price: 140, currency: 'EUR' }, { name: 'Miinto', price: 182.5, currency: 'EUR' }]);
+  });
+});

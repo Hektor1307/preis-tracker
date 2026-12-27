@@ -71,3 +71,9 @@ export function runOutcome(total: number, failed: number, priced: number): { sta
   if (failed) notes.push(`${failed} Produkt(e) mit Fehlern`);
   return { status: priced === total ? 'erfolgreich' : 'teilweise', error: notes.length ? notes.join(', ') : null };
 }
+
+/** Wie viele Suchanfragen bis heute verbraucht sein dürfen, damit das Monatskontingent bis Monatsende reicht. */
+export function paceLimit(limit: number, now = new Date()): number {
+  const days = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+  return Math.floor(limit * now.getDate() / days);
+}
