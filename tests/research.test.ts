@@ -252,6 +252,13 @@ describe('Größe aus Artikelnummer, Materialgruppen', () => {
     expect(sel.variantConfirmed).toBe(true);
     expect(sel.offer?.price_minor).toBe(51000);
   });
+  it('nimmt nicht die im Link vorgewählte Variante, wenn eine andere die gewünschte Größe hat', () => {
+    const off = (p: number, sku: string, url: string) => ({ price_minor: p, currency: 'EUR', regular_price_minor: null, availability_raw: 'InStock', condition_raw: null, seller: null, url, shipping: [], vat_included: null, price_type_raw: null, eligible_region: [], sku, gtin: null, size: null, color: null });
+    const v = (sku: string, p: number, id: string) => ({ name: null, sku, mpn: null, gtin: null, color: null, size: null, material: null, url: `https://shop.example/p?variant=${id}`, offers: [off(p, sku, `https://shop.example/p?variant=${id}`)] });
+    const ex: any = { variants: [v('864585BOO0E.1000.85', 49500, '1'), v('864585BOO0E.1000.95', 49500, '2')], offers: [], size: null, color: null };
+    const sel = selectVariantOffer(ex, { size: '85', color: 'schwarz', color_code: null, gtin: null, mpn: null } as any, 'https://shop.example/p?variant=2');
+    expect(sel.variant?.sku).toBe('864585BOO0E.1000.85');
+  });
 });
 
 describe('YSL-Gürtel bei wananluxury (echter Fall vom 27.12.)', () => {

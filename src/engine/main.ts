@@ -21,7 +21,7 @@ import { dirname, join } from 'node:path';
 import { QuotaExceededError, type SearchProvider } from './search/types';
 import { extractProduct } from '../shared/extract';
 import { canonicalizeUrl } from '../shared/urlsafety';
-import { EXCLUDED_PLATFORMS, registrableDomain, scoreTrust } from '../shared/trust';
+import { CURATED_MERCHANTS, EXCLUDED_PLATFORMS, registrableDomain, scoreTrust } from '../shared/trust';
 import type { MatchTarget } from '../shared/match';
 import type { EvaluatedOffer, ProductRecord, VariantRecord } from '../shared/types';
 
@@ -152,12 +152,15 @@ async function runProducts(api: WorkerApi, claim: ClaimResponse, runId: string, 
   async function ensureMerchant(host: string): Promise<MerchantInfo> {
     const domain = registrableDomain(host);
     const existing = merchants.get(domain);
-    if (existing && (freshMerchant(existing) || existing.list_status !== 'none')) return existing;
+    const curated = CURATED_MERCHANTS[domain];
+    // Fest hinterlegte Händler haben Vorrang: eine ältere Bewertung ohne diese Angaben wird erneuert
+    const outdated = !!curated && existing?.country !== curated.country;
+    if (existing && !outdated && (freshMerchant(existing) || existing.list_status !== 'none')) return existing;
     log(`Händler bewerten: ${domain}`);
     const prof = await profileMerchant(host);
     const trust = scoreTrust(prof.signals);
     const info: MerchantInfo & { checked_at: string | null } = {
-      domain, name: existing?.name ?? prof.name, country: existing?.country ?? prof.country,
+      domain, name: curated?.name ?? existing?.name ?? prof.name, country: curated?.country ?? existing?.country ?? prof.country,
       trust_level: trust.level, trust_score: trust.score, trust_reasons: trust.reasons,
       manual_override: existing?.manual_override ?? null, list_status: existing?.list_status ?? 'none',
       ships_to_de: existing?.ships_to_de ?? 'unbekannt', duties_included: existing?.duties_included ?? false,
@@ -165,7 +168,7 @@ async function runProducts(api: WorkerApi, claim: ClaimResponse, runId: string, 
     };
     merchants.set(domain, info);
     try {
-      await api.merchants([{ domain, name: info.name, country: prof.country, trust_level: trust.level, trust_score: trust.score, trust_reasons: trust.reasons, signals: prof.signals }]);
+      await api.merchants([{ domain, name: info.name, country: info.country, trust_level: trust.level, trust_score: trust.score, trust_reasons: trust.reasons, signals: prof.signals }]);
     } catch (e) { log('Händlerbewertung konnte nicht gespeichert werden', e); }
     return info;
   }

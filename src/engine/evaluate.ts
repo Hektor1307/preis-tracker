@@ -80,7 +80,9 @@ export function selectVariantOffer(ex: ExtractedProduct, want: MatchTarget['vari
     const pageKey = urlVariantKey(pageUrl);
     if (pageKey) {
       const linked = scored.find(({ v }) => urlVariantKey(v.url) === pageKey || v.offers.some((o) => urlVariantKey(o.url) === pageKey));
-      if (linked && (linked.m.id || ((linked.m.size ?? true) && (linked.m.color ?? true)))) {
+      // Die verlinkte Variante nur nehmen, wenn keine andere Variante nachweislich die gewünschte Größe hat
+      const betterSize = !!want.size && linked?.m.size !== true && scored.some(({ m }) => m.size === true);
+      if (linked && !betterSize && (linked.m.id || ((linked.m.size ?? true) && (linked.m.color ?? true)))) {
         const lo = usable(linked.v.offers);
         if (lo.length) return { offer: lo[0], variant: linked.v, variantConfirmed: true };
       }
