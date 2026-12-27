@@ -218,3 +218,13 @@ describe('Stylight als Händlerquelle', () => {
     expect(r.sellers).toEqual([{ name: 'Farfetch', price: 140, currency: 'EUR' }, { name: 'Miinto', price: 182.5, currency: 'EUR' }]);
   });
 });
+
+import { merchantLink } from '../src/worker/ingest';
+describe('Google-Shopping-Händlerlinks', () => {
+  it('löst Google-Weiterleitungen auf und verwirft Google-Seiten', () => {
+    expect(merchantLink('https://www.breuninger.com/de/p/123')).toBe('https://www.breuninger.com/de/p/123');
+    expect(merchantLink('https://www.google.de/url?url=https%3A%2F%2Fwww.mytheresa.com%2Fde%2Fx.html&sa=t')).toBe('https://www.mytheresa.com/de/x.html');
+    expect(merchantLink('https://www.google.com/shopping/product/123')).toBeNull();
+    expect(merchantLink(undefined)).toBeNull();
+  });
+});

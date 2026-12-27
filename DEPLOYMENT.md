@@ -67,6 +67,7 @@ Damit die App (bei Cloudflare) jeden Morgen und bei „Jetzt prüfen“ die Rech
 | `TAVILY_API_KEY` | Schlüssel aus Schritt 3 |
 | `DISPATCH_TOKEN` | GitHub-Token aus Schritt 4 |
 | `APP_PASSWORD` | ein **neues** Passwort für die App, mindestens 12 Zeichen (nicht wiederverwenden!) |
+| `SERPAPI_API_KEY` | *optional:* Schlüssel von https://serpapi.com (kostenloses Konto, 250 Abfragen/Monat). Damit sucht die App bei Produkten ohne Preis zusätzlich über Google Shopping. |
 
 Secrets sind danach für niemanden mehr lesbar – auch nicht für Sie. Das ist gewollt. Ändern können Sie sie jederzeit über „Update“.
 

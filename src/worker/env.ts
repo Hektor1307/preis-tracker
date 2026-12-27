@@ -22,4 +22,6 @@ export interface Env {
   /** Suchschlüssel (optional). Werden im Mac-Modus genutzt, damit die Schlüssel nicht auf dem Mac liegen müssen. */
   TAVILY_API_KEY?: string;
   EXA_API_KEY?: string;
+  /** SerpApi (Google Shopping), kostenloses Kontingent 250 Abfragen/Monat */
+  SERPAPI_API_KEY?: string;
 }

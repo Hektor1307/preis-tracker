@@ -128,6 +128,8 @@ async function runProducts(api: WorkerApi, claim: ClaimResponse, runId: string, 
     ? [
       new RemoteSearchProvider(api, 'tavily', 'Tavily', 1000, remote.has('tavily')),
       new RemoteSearchProvider(api, 'exa', 'Exa', 1000, remote.has('exa')),
+      // nur für die Nachsuche (Produkte ohne Preis), eine Suche = bis zu 3 SerpApi-Abfragen
+      new RemoteSearchProvider(api, 'serpapi', 'Google Shopping (SerpApi)', 80, remote.has('serpapi')),
     ]
     : [
       new TavilyProvider(process.env.TAVILY_API_KEY),
@@ -269,7 +271,7 @@ async function runProducts(api: WorkerApi, claim: ClaimResponse, runId: string, 
       };
       // Mit dem ersten nutzbaren Suchdienst suchen
       const runAny = async (q: string, cap: number, paced: boolean): Promise<number | null> => {
-        for (const st of providers) { const r = await runQuery(st, q, cap, paced); if (r !== null) return r; }
+        for (const st of providers) { if (st.p.id === 'serpapi') continue; const r = await runQuery(st, q, cap, paced); if (r !== null) return r; }
         return null;
       };
       // Eine Suchrunde: bis zu `rounds` unterschiedliche Anfragen je Suchdienst, solange `cap` neue Händler noch nicht erreicht ist.
@@ -277,6 +279,7 @@ async function runProducts(api: WorkerApi, claim: ClaimResponse, runId: string, 
       const searchRound = async (rounds: number, cap: number, paced: boolean): Promise<number> => {
         let addedTotal = 0;
         for (const st of providers) {
+          if (st.p.id === 'serpapi') continue; // Google Shopping nur gezielt in der Nachsuche
           for (let round = 0; round < rounds && newFound < cap; round++) {
             let q = pickQuery(queries, dayIndex, pi++);
             if (usedQueries.has(q)) q = queries.find((x) => !usedQueries.has(x)) ?? '';
@@ -317,7 +320,14 @@ async function runProducts(api: WorkerApi, claim: ClaimResponse, runId: string, 
       const noPrice = () => !hasRealPrice(official) && !offers.some(hasRealPrice);
       if (noPrice()) {
         const base = `${product.brand ?? ''} ${product.name} ${variant?.color ?? ''}`.replace(/\s+/g, ' ').trim();
-        if (stylightPages.size === 0) await runAny(`site:stylight.de ${base}`, newFound, true);
+        // Google Shopping (SerpApi): Händler mit Link, die dann direkt geprüft werden
+        const serp = providers.find((x) => x.p.id === 'serpapi');
+        if (serp) {
+          const start = candidates.length;
+          const added = await runQuery(serp, base, newFound + 6, true);
+          if (added) { messages.push(`Google Shopping: ${added} weitere Händler gefunden und direkt geprüft`); await verifyFrom(candidates.slice(start)); }
+        }
+        if (noPrice() && stylightPages.size === 0) await runAny(`site:stylight.de ${base}`, newFound, true);
         const sellerNames: string[] = [];
         for (const u of stylightPages) {
           const r = await politeFetch(u, { chrome: 'nur_bei_fehler' });
