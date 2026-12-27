@@ -88,6 +88,8 @@ async function search(req: Request, env: Env): Promise<Response> {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': env.EXA_API_KEY },
       body: JSON.stringify({ query, numResults: max, type: 'auto' }),
     });
+  } else if (b.provider === 'serpapi' && env.SERPAPI_API_KEY) {
+    return serpShopping(env.SERPAPI_API_KEY, query, max);
   } else return err(400, 'Suchdienst nicht eingerichtet');
   if (res.status === 429 || res.status === 432 || res.status === 433 || res.status === 402) return err(429, 'Kontingent erreicht');
   if (!res.ok) return err(502, `Suchdienst antwortete mit HTTP ${res.status}`);
@@ -96,10 +98,62 @@ async function search(req: Request, env: Env): Promise<Response> {
   return json({ hits });
 }
 
+/**
+ * Google Shopping über SerpApi (offizieller, kostenloser Zugang mit 250 Abfragen/Monat).
+ * Eine Suche kostet bis zu 3 Abfragen: Trefferliste + Händlerliste der zwei besten Treffer.
+ * Geliefert werden nur Händler-Links – der Preis wird danach auf der Händlerseite selbst geprüft.
+ */
+async function serpShopping(key: string, query: string, max: number): Promise<Response> {
+  const call = async (params: Record<string, string>) => {
+    const u = new URL('https://serpapi.com/search.json');
+    for (const [k, v] of Object.entries({ ...params, api_key: key })) u.searchParams.set(k, v);
+    const r = await fetch(u.toString());
+    if (r.status === 429 || r.status === 402) throw Object.assign(new Error('Kontingent erreicht'), { quota: true });
+    if (!r.ok) throw new Error(`SerpApi antwortete mit HTTP ${r.status}`);
+    return r.json<any>();
+  };
+  try {
+    const list = await call({ engine: 'google_shopping', q: query, gl: 'de', hl: 'de', google_domain: 'google.de', location: 'Germany' });
+    if (list.error && /run out|limit/i.test(String(list.error))) return err(429, 'Kontingent erreicht');
+    const items: any[] = Array.isArray(list.shopping_results) ? list.shopping_results : [];
+    const hits: { url: string; title: string; snippet: string; provider: string }[] = [];
+    const add = (link: unknown, title: unknown, store: unknown, price: unknown) => {
+      const url = merchantLink(link);
+      if (!url || hits.some((h) => h.url === url)) return;
+      hits.push({ url, title: String(title ?? '').slice(0, 200), snippet: `Google Shopping: ${String(store ?? '')} ${String(price ?? '')}`.trim().slice(0, 400), provider: 'serpapi' });
+    };
+    for (const it of items.slice(0, 2)) {
+      if (!it?.immersive_product_page_token) continue;
+      const det = await call({ engine: 'google_immersive_product', page_token: String(it.immersive_product_page_token), more_stores: 'true' });
+      for (const s of det?.product_results?.stores ?? []) add(s?.link, s?.title ?? it.title, s?.name, s?.price);
+    }
+    return json({ hits: hits.slice(0, max) });
+  } catch (e) {
+    if ((e as { quota?: boolean }).quota) return err(429, 'Kontingent erreicht');
+    return err(502, String((e as Error).message ?? e).slice(0, 200));
+  }
+}
+
+/** Händler-Link aus einem Google-Ergebnis: Google-Weiterleitungen auflösen, Google-eigene Seiten verwerfen. */
+export function merchantLink(link: unknown): string | null {
+  if (typeof link !== 'string') return null;
+  let u: URL;
+  try { u = new URL(link); } catch { return null; }
+  if (/(^|\.)google\.[a-z.]+$/i.test(u.hostname)) {
+    const q = u.searchParams.get('url') ?? u.searchParams.get('q') ?? u.searchParams.get('adurl');
+    if (!q) return null;
+    try { u = new URL(q); } catch { return null; }
+    if (/(^|\.)google\.[a-z.]+$/i.test(u.hostname)) return null;
+  }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+  return u.toString();
+}
+
 export function searchProviders(env: Env) {
   const out: { id: string; name: string; monthly_quota: number }[] = [];
   if (env.TAVILY_API_KEY) out.push({ id: 'tavily', name: 'Tavily', monthly_quota: 1000 });
   if (env.EXA_API_KEY) out.push({ id: 'exa', name: 'Exa', monthly_quota: 1000 });
+  if (env.SERPAPI_API_KEY) out.push({ id: 'serpapi', name: 'Google Shopping (SerpApi)', monthly_quota: 80 });
   return out;
 }
 

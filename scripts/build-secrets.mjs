@@ -20,7 +20,7 @@ const out = {
 };
 // Suchschlüssel auch in der App hinterlegen: Im Mac-Modus sucht die App stellvertretend für den Mac,
 // damit auf dem Mac keine Suchschlüssel gespeichert werden müssen.
-for (const k of ['TAVILY_API_KEY', 'EXA_API_KEY']) if (env[k]) out[k] = env[k];
+for (const k of ['TAVILY_API_KEY', 'EXA_API_KEY', 'SERPAPI_API_KEY']) if (env[k]) out[k] = env[k];
 for (const k of ['SESSION_SECRET', 'VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY']) {
   if (!existing.has(k)) out[k] = gen[k];
 }
