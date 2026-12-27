@@ -60,13 +60,23 @@ async function rawFetch(url: string, timeoutMs: number, accept: string): Promise
   } finally { clearTimeout(t); }
 }
 
-async function readLimited(res: Response): Promise<string | null> {
+export class BodyTimeout extends Error {}
+
+/** Liest den Seiteninhalt – mit Zeitlimit, damit ein Shop, der die Übertragung nicht beendet, die Prüfung nicht minutenlang aufhält. */
+export async function readLimited(res: Response, timeoutMs = 20000): Promise<string | null> {
   const reader = res.body?.getReader();
   if (!reader) return '';
+  const deadline = Date.now() + timeoutMs;
   const chunks: Uint8Array[] = [];
   let size = 0;
   for (;;) {
-    const { done, value } = await reader.read();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new BodyTimeout()), Math.max(0, deadline - Date.now())); });
+    let step: ReadableStreamReadResult<Uint8Array>;
+    try { step = await Promise.race([reader.read(), timeout]); }
+    catch (e) { reader.cancel().catch(() => undefined); throw e; }
+    finally { clearTimeout(timer); }
+    const { done, value } = step;
     if (done) break;
     size += value.byteLength;
     if (size > MAX_BYTES) { await reader.cancel(); return null; }
@@ -88,7 +98,7 @@ async function getRobots(origin: string): Promise<RobotsRules | null> {
         const res = await rawFetch(`${origin}/robots.txt`, 8000, 'text/plain');
         if (res.status >= 400 && res.status < 500) return null; // kein robots.txt => erlaubt
         if (!res.ok) return parseRobots('User-agent: *\nDisallow: /'); // Serverfehler => vorsichtshalber nicht abrufen
-        const txt = (await readLimited(res)) ?? '';
+        const txt = (await readLimited(res, 8000)) ?? '';
         return parseRobots(txt);
       } catch { return null; }
     })();
@@ -180,7 +190,12 @@ async function httpFetch(inputUrl: string, opts: FetchOptions = {}): Promise<Fet
       return { ok: false, kind: 'blocked', status: res.status, detail: `Zugriff vom Händler abgelehnt (HTTP ${res.status})`, url };
     }
     if (res.status >= 500) return { ok: false, kind: 'unreachable', status: res.status, detail: `Serverfehler beim Händler (HTTP ${res.status})`, url };
-    const body = await readLimited(res);
+    let body: string | null;
+    try { body = await readLimited(res, timeoutMs); }
+    catch (e) {
+      if (e instanceof BodyTimeout) return { ok: false, kind: 'unreachable', detail: `Seite nicht vollständig geladen (Zeitüberschreitung nach ${Math.round(timeoutMs / 1000)} Sekunden)`, url };
+      return { ok: false, kind: 'unreachable', detail: 'Verbindung beim Laden abgebrochen', url };
+    }
     if (body === null) return { ok: false, kind: 'too_large', detail: 'Seite zu groß', url };
     if (body.length < 20000 && BLOCK_MARKERS.test(body) && !/application\/ld\+json/i.test(body)) {
       return { ok: false, kind: 'blocked', status: res.status, detail: 'Bot-Schutz/CAPTCHA erkannt – wird nicht umgangen', url };
