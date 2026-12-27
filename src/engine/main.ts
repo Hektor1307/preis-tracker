@@ -6,7 +6,8 @@ import { politeFetch } from './http';
 import { loadEcbRates, type FxTable } from './fx';
 import { blankOffer, evaluatePage, fetchFailureStatus, type EvalContext, type MerchantInfo } from './evaluate';
 import { isMarketplace, profileMerchant } from './merchant';
-import { buildQueries, isLikelyShopUrl, isLookalike, merchantKey, pickQuery, runOutcome } from './queries';
+import { isStylightArticle, parseStylightArticle } from './stylight';
+import { buildQueries, isLikelyShopUrl, isLookalike, merchantKey, paceLimit, pickQuery, runOutcome } from './queries';
 import { WorkerApi, type ClaimResponse, type ProductResultPayload, type SourceReport } from './api';
 import { TavilyProvider } from './search/tavily';
 import { ExaProvider } from './search/exa';
@@ -31,6 +32,9 @@ function arg(name: string): string | undefined {
 
 /** Suchanfragen pro Produkt und Tag je Suchdienst (Tavily: 12 Produkte × 2 × 30 Tage ≈ 720 von 1.000 Gratis-Suchen) */
 const SEARCHES_PER_PRODUCT = 2;
+// Nachsuche, wenn nach der normalen Suche noch kein Händler einen echten Preis hat
+const EXTRA_ROUNDS = 3;
+const EXTRA_CANDIDATES = 4;
 
 const log = (...a: unknown[]) => console.log(new Date().toISOString(), ...a);
 
@@ -228,21 +232,22 @@ async function runProducts(api: WorkerApi, claim: ClaimResponse, runId: string, 
       let searchComplete = true;
       let newFound = 0;
       let pi = 0;
-      for (const st of providers) {
-        if (st.status === 'deaktiviert') continue;
-        // Bis zu zwei unterschiedliche Suchanfragen pro Produkt und Tag, solange noch Plätze für neue Händler frei sind
-        for (let round = 0; round < SEARCHES_PER_PRODUCT && newFound < settings.max_new_candidates; round++) {
-        if (st.used >= st.limit) { st.status = 'limit'; st.detail = st.detail ?? 'Monatskontingent erreicht'; searchComplete = false; break; }
-        let q = pickQuery(queries, dayIndex, pi++);
-        if (usedQueries.has(q)) q = queries.find((x) => !usedQueries.has(x)) ?? '';
-        if (!q) break;
+      // Eine Suchrunde: bis zu `rounds` unterschiedliche Anfragen je Suchdienst, solange `cap` neue Händler noch nicht erreicht ist.
+      // `paced`: nur so viele Anfragen, wie das Monatskontingent bis heute hergibt (für die Nachsuche).
+      const stylightPages = new Set<string>();
+      // Eine Suchanfrage bei einem Suchdienst. Liefert die Zahl neuer Händler oder null, wenn der Dienst nicht (mehr) nutzbar ist.
+      const runQuery = async (st: ProviderState, q: string, cap: number, paced: boolean): Promise<number | null> => {
+        if (st.status === 'deaktiviert' || st.status === 'limit' || st.status === 'fehler') return null;
+        if (st.used >= st.limit) { st.status = 'limit'; st.detail = st.detail ?? 'Monatskontingent erreicht'; searchComplete = false; return null; }
+        if (paced && st.used >= paceLimit(st.limit)) return null;
         usedQueries.add(q);
         try {
           st.used++; st.calls++;
           const hits = await st.p.search(q, { country: settings.country, maxResults: 10 });
           let added = 0;
           for (const h of hits) {
-            if (newFound >= settings.max_new_candidates) break;
+            if (isStylightArticle(h.url)) { if (stylightPages.size < 2) stylightPages.add(canonicalizeUrl(h.url)); continue; }
+            if (newFound >= cap) continue;
             if (!isLikelyShopUrl(h.url)) continue;
             const key = keyOf(h.url);
             if (!key || merchantKeys.has(key)) continue;
@@ -252,38 +257,99 @@ async function runProducts(api: WorkerApi, claim: ClaimResponse, runId: string, 
             if (candidates.length > before) { newFound++; added++; merchantKeys.add(key); }
           }
           sources.push({ id: st.p.id, name: st.p.name, status: 'ok', calls: 1, errors: 0, detail: `„${q}“: ${hits.length} Ergebnisse, ${added} neue Händler` });
+          return added;
         } catch (e) {
           st.errors++;
           searchComplete = false;
           if (e instanceof QuotaExceededError) { st.status = 'limit'; st.detail = e.message; st.used = st.limit; }
           else { st.status = 'fehler'; st.detail = String(e).slice(0, 200); }
           sources.push({ id: st.p.id, name: st.p.name, status: st.status, calls: 1, errors: 1, detail: st.detail });
-          break;
+          return null;
         }
+      };
+      // Mit dem ersten nutzbaren Suchdienst suchen
+      const runAny = async (q: string, cap: number, paced: boolean): Promise<number | null> => {
+        for (const st of providers) { const r = await runQuery(st, q, cap, paced); if (r !== null) return r; }
+        return null;
+      };
+      // Eine Suchrunde: bis zu `rounds` unterschiedliche Anfragen je Suchdienst, solange `cap` neue Händler noch nicht erreicht ist.
+      // `paced`: nur so viele Anfragen, wie das Monatskontingent bis heute hergibt (für die Nachsuche).
+      const searchRound = async (rounds: number, cap: number, paced: boolean): Promise<number> => {
+        let addedTotal = 0;
+        for (const st of providers) {
+          for (let round = 0; round < rounds && newFound < cap; round++) {
+            let q = pickQuery(queries, dayIndex, pi++);
+            if (usedQueries.has(q)) q = queries.find((x) => !usedQueries.has(x)) ?? '';
+            if (!q) break;
+            const r = await runQuery(st, q, cap, paced);
+            if (r === null) break;
+            addedTotal += r;
+          }
         }
-      }
+        return addedTotal;
+      };
+      await searchRound(SEARCHES_PER_PRODUCT, settings.max_new_candidates, false);
       if (skippedLookalikes.size) messages.push(`Übersprungen (ähnlich klingende Domain, möglicher Kopie-Shop): ${[...skippedLookalikes].join(', ')}`);
       if (!providers.some((s) => s.p.enabled())) { searchComplete = false; messages.push('Kein Suchdienst eingerichtet – nur bekannte Händler und Ihre Links wurden geprüft'); }
 
       // C. Jede Fundstelle direkt auf der Händlerseite prüfen
       const offers: EvaluatedOffer[] = [];
       let verifyErrors = 0;
-      await Promise.all(candidates.slice(0, knownCount + settings.max_new_candidates).map(async (c) => {
-        const host = new URL(c.url).hostname;
-        const merchant = await ensureMerchant(host).catch(() => null);
-        const ctx: EvalContext = { ...baseCtx, series: 'alternativ', source: c.source, merchant, isOfficial: false, confirmedByUser: c.confirmed, marketplace: isMarketplace(host), officialReferenceCents: officialRef ?? null };
-        const res = await politeFetch(c.url);
-        let ev: EvaluatedOffer;
-        if (!res.ok) { ev = blankOffer(c.url, ctx, fetchFailureStatus(res), res.detail, merchant ? { level: merchant.trust_level, score: merchant.trust_score, reasons: merchant.trust_reasons, source: 'automatisch' } : undefined); if (res.kind !== 'not_found') verifyErrors++; }
-        else ev = evaluatePage(res.body, res.url, ctx);
-        offers.push(ev);
-        knownUpdates.push({ url: c.url, domain: registrableDomain(host), source: c.source, status: ev.status, score: ev.match.score });
-      }));
+      let verified = 0;
+      const verifyFrom = async (list: typeof candidates) => {
+        verified += list.length;
+        await Promise.all(list.map(async (c) => {
+          const host = new URL(c.url).hostname;
+          const merchant = await ensureMerchant(host).catch(() => null);
+          const ctx: EvalContext = { ...baseCtx, series: 'alternativ', source: c.source, merchant, isOfficial: false, confirmedByUser: c.confirmed, marketplace: isMarketplace(host), officialReferenceCents: officialRef ?? null };
+          const res = await politeFetch(c.url);
+          let ev: EvaluatedOffer;
+          if (!res.ok) { ev = blankOffer(c.url, ctx, fetchFailureStatus(res), res.detail, merchant ? { level: merchant.trust_level, score: merchant.trust_score, reasons: merchant.trust_reasons, source: 'automatisch' } : undefined); if (res.kind !== 'not_found') verifyErrors++; }
+          else ev = evaluatePage(res.body, res.url, ctx);
+          offers.push(ev);
+          knownUpdates.push({ url: c.url, domain: registrableDomain(host), source: c.source, status: ev.status, score: ev.match.score });
+        }));
+      };
+      const hasRealPrice = (o: EvaluatedOffer | null) => !!o && o.status === 'bestaetigt' && !!o.total_cents;
+      await verifyFrom(candidates.slice(0, knownCount + settings.max_new_candidates));
+
+      // D1. Noch kein Preis? Stylight nennt Händler, die den Artikel führen – dort direkt suchen und prüfen
+      const noPrice = () => !hasRealPrice(official) && !offers.some(hasRealPrice);
+      if (noPrice()) {
+        const base = `${product.brand ?? ''} ${product.name} ${variant?.color ?? ''}`.replace(/\s+/g, ' ').trim();
+        if (stylightPages.size === 0) await runAny(`site:stylight.de ${base}`, newFound, true);
+        const sellerNames: string[] = [];
+        for (const u of stylightPages) {
+          const r = await politeFetch(u, { chrome: 'nur_bei_fehler' });
+          const info = r.ok ? parseStylightArticle(r.body) : null;
+          if (!info || info.sellers.length === 0) continue;
+          messages.push(`Stylight („${info.name.slice(0, 80)}“) nennt: ${info.sellers.slice(0, 5).map((x) => `${x.name}${x.price ? ` ab ${x.price.toFixed(2).replace('.', ',')} €` : ''}`).join(', ')} – nicht geprüft, zählt erst nach Bestätigung beim Händler`);
+          for (const x of info.sellers) if (!sellerNames.some((n) => n.toLowerCase() === x.name.toLowerCase())) sellerNames.push(x.name);
+        }
+        for (const seller of sellerNames.slice(0, 3)) {
+          if (!noPrice()) break;
+          if (merchantKeys.has(seller.toLowerCase().replace(/[^a-z0-9]/g, ''))) continue;
+          const start = candidates.length;
+          const added = await runAny(`${base} ${seller}`, newFound + 2, true);
+          if (added === null) break;
+          if (added > 0) await verifyFrom(candidates.slice(start));
+        }
+      }
+
+      // D. Noch kein Preis? Weitersuchen: zusätzliche Anfragen und weitere Händler, bis einer einen echten Preis hat
+      //    (höchstens EXTRA_ROUNDS Runden, nur im Rahmen des Monatskontingents).
+      for (let extra = 0; extra < EXTRA_ROUNDS && noPrice(); extra++) {
+        const start = candidates.length;
+        const added = await searchRound(1, newFound + EXTRA_CANDIDATES, true);
+        if (added === 0) break;
+        messages.push(`Nachsuche ${extra + 1}: ${added} weitere Händler geprüft, weil noch kein Preis gefunden war`);
+        await verifyFrom(candidates.slice(start));
+      }
       const checkedMerchants = new Set([officialKey, ...offers.map((o) => keyOf(o.url))].filter(Boolean));
       const pricedMerchants = new Set([official, ...offers].filter((o) => o && o.status === 'bestaetigt' && o.total_cents).map((o) => keyOf(o!.url)));
       messages.unshift(`${checkedMerchants.size} verschiedene Händler geprüft (${[...checkedMerchants].join(', ')}), davon ${pricedMerchants.size} mit bestätigtem Preis`);
       if (verifyErrors > 0) messages.push(`${verifyErrors} Händlerseite(n) nicht erreichbar oder blockiert`);
-      if (verifyErrors > 0 && verifyErrors === candidates.length) searchComplete = false;
+      if (verifyErrors > 0 && verifyErrors === verified) searchComplete = false;
 
       const payload: ProductResultPayload = {
         run_id: runId, product_id: product.id, variant_id: variant?.id ?? '', checked_at: now, official, offers,
@@ -292,7 +358,6 @@ async function runProducts(api: WorkerApi, claim: ClaimResponse, runId: string, 
       const res = await api.result(payload);
       log(`${product.name}: offiziell=${official?.status} ${official?.total_cents ?? '-'} | ${offers.length} Angebote geprüft, ${offers.filter((o) => o.status === 'bestaetigt').length} bestätigt | Benachrichtigungen: ${res.notifications}`);
       ok++;
-      const hasRealPrice = (o: EvaluatedOffer | null) => !!o && o.status === 'bestaetigt' && !!o.total_cents;
       if (hasRealPrice(official) || offers.some(hasRealPrice)) priced++;
     } catch (e) {
       failed++;
