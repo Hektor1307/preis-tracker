@@ -99,7 +99,17 @@ async function getRobots(origin: string): Promise<RobotsRules | null> {
 
 const BLOCK_MARKERS = /captcha|cf-chl|challenge-platform|access denied|zugriff verweigert|are you a robot|bot detection|px-captcha|datadome|perimeterx|akamai.*reference|request unsuccessful|incapsula/i;
 
-export interface FetchOptions { timeoutMs?: number; accept?: string; retries?: number; skipRobots?: boolean }
+export interface FetchOptions {
+  timeoutMs?: number; accept?: string; retries?: number; skipRobots?: boolean;
+  /** Mac-Modus: 'produkt' = Chrome auch, wenn die Seite keine Produktdaten hat; 'nur_bei_fehler' = Chrome nur, wenn der einfache Abruf scheitert (z. B. Impressum) */
+  chrome?: 'produkt' | 'nur_bei_fehler';
+}
+
+// Höchstens so viele Chrome-Ladevorgänge pro Produkt – Chrome ist langsam, die Prüfung soll in vertretbarer Zeit fertig werden
+const MAX_CHROME_PER_PRODUCT = 5;
+let chromeBudget = MAX_CHROME_PER_PRODUCT;
+const chromeBlockedHosts = new Set<string>();
+export function resetChromeBudget(): void { chromeBudget = MAX_CHROME_PER_PRODUCT; }
 
 /** Hat die Seite maschinenlesbare Produktdaten? (grobe Vorprüfung) */
 export function hasStructuredData(body: string): boolean {
@@ -111,14 +121,20 @@ export function hasStructuredData(body: string): boolean {
  * keine Produktdaten liefert oder abgelehnt wird, wird die Seite zusätzlich in Chrome geladen.
  */
 export async function politeFetch(inputUrl: string, opts: FetchOptions = {}): Promise<FetchOutcome> {
-  const plain = await httpFetch(inputUrl, opts);
+  // Im Mac-Modus nur ein Wiederholungsversuch: Chrome ist ohnehin die Ausweichmöglichkeit
+  const plain = await httpFetch(inputUrl, browser ? { ...opts, retries: Math.min(opts.retries ?? 2, 1) } : opts);
   if (!browser) return plain;
-  if (plain.ok && hasStructuredData(plain.body)) return plain;
+  if (plain.ok && (hasStructuredData(plain.body) || opts.chrome === 'nur_bei_fehler')) return plain;
   if (!plain.ok && (plain.kind === 'robots' || plain.kind === 'invalid_url' || plain.kind === 'not_found' || plain.kind === 'too_large')) return plain;
   const chk = checkPublicUrl(plain.ok ? plain.url : inputUrl);
   if (!chk.ok) return plain;
+  const host = new URL(chk.url).hostname;
+  if (chromeBudget <= 0 || chromeBlockedHosts.has(host)) return plain;
+  chromeBudget--;
   const viaChrome = await browserFetch(browser, chk.url, opts.timeoutMs ?? 20000);
   if (viaChrome.ok) return viaChrome;
+  // Hat Chrome bei diesem Shop nichts bekommen, im selben Lauf nicht noch einmal versuchen
+  chromeBlockedHosts.add(host);
   return plain.ok ? plain : viaChrome;
 }
 

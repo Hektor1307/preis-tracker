@@ -14,7 +14,7 @@ import { BraveProvider } from './search/brave';
 import { EbayProvider } from './search/ebay';
 import { RemoteSearchProvider } from './search/remote';
 import { ChromeSession } from './browser';
-import { useBrowser } from './http';
+import { resetChromeBudget, useBrowser } from './http';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { QuotaExceededError, type SearchProvider } from './search/types';
@@ -169,8 +169,12 @@ async function runProducts(api: WorkerApi, claim: ClaimResponse, runId: string, 
   let priced = 0;
   const dayIndex = claim.day_index ?? 0;
 
+  // Lebenszeichen alle 3 Minuten, damit ein langsames Produkt den Lauf nicht als „hängend“ abbrechen lässt
+  const keepAlive = setInterval(() => { api.heartbeat(runId, 'läuft').catch(() => undefined); }, 3 * 60000);
+  try {
   for (const { product, variant, known_offers, official_reference_cents } of claim.products!) {
     const hb = await api.heartbeat(runId, `Prüfe ${product.name}`).catch(() => ({ ok: true, cancelled: false }));
+    resetChromeBudget();
     if (hb.cancelled) { log('Lauf wurde abgebrochen'); break; }
     const now = new Date().toISOString();
     const target = targetOf(product, variant);
@@ -298,6 +302,8 @@ async function runProducts(api: WorkerApi, claim: ClaimResponse, runId: string, 
       } catch { /* ignorieren */ }
     }
   }
+
+  } finally { clearInterval(keepAlive); }
 
   for (const st of providers) {
     if (st.calls > 0) await api.usage(month, st.p.id, st.calls, st.errors).catch(() => undefined);
