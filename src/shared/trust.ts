@@ -54,6 +54,7 @@ export const CURATED_MERCHANTS: Record<string, { name: string; country: string }
   'peek-cloppenburg.de': { name: 'Peek & Cloppenburg', country: 'DE' },
   'aboutyou.de': { name: 'ABOUT YOU', country: 'DE' },
   'mytheresa.com': { name: 'Mytheresa', country: 'DE' },
+  'fashionclinic.com': { name: 'Fashion Clinic', country: 'PT' },
   'apple.com': { name: 'Apple', country: 'IE' },
   'bergfreunde.de': { name: 'Bergfreunde', country: 'DE' },
   'globetrotter.de': { name: 'Globetrotter', country: 'DE' },

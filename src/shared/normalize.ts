@@ -63,6 +63,29 @@ export function colorGroup(s: string | null | undefined): string | null {
 }
 
 /** Größen normalisieren: "EU 42", "42 EU", "Gr. 42" -> "42"; "M", "Medium" -> "M"; "90 cm" -> "90" */
+/**
+ * Steht die gewünschte (Zahlen-)Größe als eigener Teil in der Artikelnummer, z. B. „864585BOO0E1000-85“ oder „…-85_cm“?
+ * Nur für Zahlengrößen mit 2–3 Stellen; liefert true oder null (unbekannt), nie „falsch“.
+ */
+export function sizeInSku(sku: string | null | undefined, wantSize: string | null | undefined): true | null {
+  const ts = normSize(wantSize);
+  if (!sku || !ts || !/^\d{2,3}$/.test(ts)) return null;
+  const parts = sku.toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean);
+  return parts.slice(1).some((p) => p === ts || p === `${ts}CM`) ? true : null;
+}
+
+const MATERIAL_GROUPS: [string, RegExp][] = [
+  ['leder', /leder|leather|calfskin|calf|kalb|cowhide|rind|nappa|vachette|pelle|cuir/],
+  ['baumwolle', /baumwolle|cotton|coton|cotone/],
+  ['wolle', /wolle|wool|merino|laine|lana/],
+];
+/** Materialgruppe (z. B. „Glattleder“ und „calfskin leather“ sind beide Leder). */
+export function materialGroup(s: string | null | undefined): string | null {
+  const t = (s ?? '').toLowerCase();
+  for (const [g, re] of MATERIAL_GROUPS) if (re.test(t)) return g;
+  return null;
+}
+
 export function normSize(s: string | null | undefined): string | null {
   if (!s) return null;
   let n = s.toUpperCase().replace(/GRÖSSE|GROESSE|GR\.|SIZE|TAILLE|EU|IT|FR|DE|CM|MM/g, ' ').replace(/,/g, '.').replace(/\s+/g, ' ').trim();

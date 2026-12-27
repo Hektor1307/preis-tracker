@@ -4,7 +4,7 @@
 import { extractProduct, type ExtractedOffer, type ExtractedProduct, type ExtractedVariant } from '../shared/extract';
 import { mapAvailability, mapCondition } from '../shared/conditions';
 import { scoreMatch, type MatchTarget } from '../shared/match';
-import { colorGroup, normId, normSize, normText } from '../shared/normalize';
+import { colorGroup, normId, normSize, normText, sizeInSku } from '../shared/normalize';
 import { computeTotal, type ShippingRule } from '../shared/totals';
 import { effectiveTrust, registrableDomain, scoreTrust, type TrustSignals } from '../shared/trust';
 import type { Availability, EvaluatedOffer, MatchResult, OfferStatus, Series, TrustLevel, TrustResult } from '../shared/types';
@@ -45,7 +45,7 @@ function variantMatches(v: { size: string | null; color: string | null; gtin: st
   const id = !!(want.gtin && v.gtin && want.gtin.replace(/\D/g, '').padStart(14, '0') === v.gtin.replace(/\D/g, '').padStart(14, '0'))
     || !!(want.mpn && (normId(v.mpn) === normId(want.mpn) || normId(v.sku) === normId(want.mpn)));
   let size: boolean | null = null;
-  if (want.size) size = v.size ? normSize(v.size) === normSize(want.size) : null;
+  if (want.size) size = v.size ? normSize(v.size) === normSize(want.size) : sizeInSku(v.sku, want.size);
   let color: boolean | null = null;
   if (want.color || want.color_code) {
     if (v.color) {
@@ -85,7 +85,9 @@ export function selectVariantOffer(ex: ExtractedProduct, want: MatchTarget['vari
         if (lo.length) return { offer: lo[0], variant: linked.v, variantConfirmed: true };
       }
     }
-    const exact = scored.filter(({ m }) => m.id || ((m.size ?? true) && (m.color ?? true) && (want.size ? m.size === true : true) && (want.color || want.color_code ? m.color === true : true)));
+    // Nennt keine Variante eine Farbe (eine Farbe pro Seite), entscheidet die Größe allein
+    const anyColor = scored.some(({ m }) => m.color !== null);
+    const exact = scored.filter(({ m }) => m.id || ((m.size ?? true) && (m.color ?? true) && (want.size ? m.size === true : true) && (want.color || want.color_code ? m.color === true || (m.color === null && !anyColor) : true)));
     if (exact.length === 0) {
       const sizeKnown = scored.some(({ m }) => m.size !== null);
       const colorKnown = scored.some(({ m }) => m.color !== null);

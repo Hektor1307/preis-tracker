@@ -2,7 +2,7 @@
 // Grundsatz: lieber ein echtes Angebot verpassen, als ein falsches Produkt als Tiefstpreis melden.
 
 import type { MatchResult } from './types';
-import { colorGroup, modelNumbers, normGtin, normId, normSize, normText, tokens } from './normalize';
+import { colorGroup, materialGroup, modelNumbers, normGtin, normId, normSize, normText, sizeInSku, tokens } from './normalize';
 
 export interface MatchTarget {
   brand: string | null;
@@ -159,11 +159,13 @@ export function scoreMatch(target: MatchTarget, cand: MatchCandidate): MatchResu
     const ts = normSize(want.size);
     if (cs && ts && cs !== ts) return reject(`Andere Größe („${cand.size}“)`);
     if (cs && ts && cs === ts) { score += 10; reasons.push({ points: 10, text: 'Größe stimmt überein' }); }
+    else if (!cs && sizeInSku(cand.sku, want.size)) { score += 10; reasons.push({ points: 10, text: 'Größe stimmt überein (laut Artikelnummer der Variante)' }); }
     else if (!(idMatch && tVariantGtin)) { variantConfirmed = false; reasons.push({ points: 0, text: 'Größe nicht eindeutig bestätigt' }); }
   }
   if (want.material && cand.material) {
     const a = normText(want.material); const b = normText(cand.material);
-    if (a && b && !a.includes(b) && !b.includes(a)) return reject(`Anderes Material („${cand.material}“)`);
+    const sameGroup = !!materialGroup(want.material) && materialGroup(want.material) === materialGroup(cand.material);
+    if (a && b && !a.includes(b) && !b.includes(a) && !sameGroup) return reject(`Anderes Material („${cand.material}“)`);
   }
   if (want.fit && cand.title) {
     const fits = ['slim', 'regular', 'relaxed', 'oversized', 'skinny', 'straight', 'loose', 'tapered', 'wide'];
